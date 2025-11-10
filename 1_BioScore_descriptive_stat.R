@@ -9,11 +9,20 @@ DataG <- read_xlsx("data/BIOSCORESMP_2025-08-27.xlsx")
 # Exclusion 3 patients non MPN
 DataG <- DataG[-(which(DataG$DIAGNOSTIC_FINAL=="Pas de NMP")), ]
 
+Data_edited <- read_xlsx("data/Sankey_initial2.xlsx")
 table(DataG$DIAGNOSTIC_FINAL)
 table(DataG$RELECTURE_BOM_MF)
 table(DataG$RELECTURE_BOM)
 table(DataG$NMP_FINAL,DataG$CENTRE)
 DataG$NMP_FINAL[DataG$NMP_FINAL == "PréMF"] = "PreMF"
+
+RELECTURE_BOM_cat <- rep("", dim(DataG)[1])
+RELECTURE_BOM_cat[is.element(DataG$RELECTURE_BOM, c("inclassé", "inclassée", "Inclassée", "NE", "NF", "non contributif", "non contributif TE", "non contribtif TE/"))] <- "non_classified"
+RELECTURE_BOM_cat[is.element(DataG$RELECTURE_BOM, c("préfib", "PréMF", "préMF", "Pré-MF", "plutôt MF pré-fibrotique", "inclassée plutôt MF pré-fibrotique", " inclassée plutôt MF",
+                                                    "Inclassée plutôt MF préfib", "inclassée plutôt préMF", "inclassée plutôt MF préfib"))] <- "preMF"
+RELECTURE_BOM_cat[is.element(DataG$RELECTURE_BOM, c("inclassée plutôt TE GEBOM", "TE", "TE+MASTOCYTOSE"))] <- "ET"
+RELECTURE_BOM_cat[is.element(DataG$RELECTURE_BOM, c("MF"))] <- "MFP"
+DataG$RELECTURE_BOM_cat <- RELECTURE_BOM_cat
 
 variables_clin <- c("PATIENT",
                     "CENTRE",
@@ -56,9 +65,9 @@ write.table(db_clinique,
 	row.names = FALSE
 )
 
-db_diag <- DataG[, c("PATIENT", "NMP_FINAL")]
+db_diag <- merge(DataG[, c("PATIENT", "NMP_FINAL", "RELECTURE_BOM_MF", "RELECTURE_BOM_cat")], Data_edited[, c("PATIENT","RELECTURE_BOM2")], by = "PATIENT")
 summary(db_diag)
-
+write.table(db_diag, "data/db_diag.txt", row.names = FALSE)
 # Définir les couleurs manuellement (modifiable)
 couleurs_NMP <- c("TE" = "#33A02C",      
                   "PreMF" = "#1F78B4",   
@@ -201,7 +210,7 @@ db_muta<-as.data.table(read_xlsx("data/20250601-BaseNGS-v7.xlsx"))
 
 genes_muta <- unique(db_muta$Gene.refGene[is.element(db_muta$Classification_mutation, c("A","B"))])
 genes_muta_driver <- c("JAK2", "CALR", "MPL")
-db_muta_vaf <- as.data.frame(matrix(nrow = length(unique(DataG$PATIENT)), ncol = (length(genes_muta)+length(genes_muta_driver))))
+db_muta_vaf <- as.data.frame(matrix(0, nrow = length(unique(DataG$PATIENT)), ncol = (length(genes_muta)+length(genes_muta_driver))))
 colnames(db_muta_vaf) <- c(paste0(genes_muta_driver, "_DRIVER"), paste0(genes_muta, "_VAF"))
 db_muta_vaf$PATIENT <- unique(DataG$PATIENT)
 # Driver mutation for all patients
@@ -220,3 +229,52 @@ write.table(db_muta_vaf,
 	"data/db_muta_vaf.txt",
 	row.names = FALSE
 )
+
+######################################
+# Analyse donnees cytokine
+######################################
+db_prot<-as.data.table(
+	read_xlsx("data/Analyse cytokines_patients_VF2_2024-168=ARSIT.xlsx")
+)
+db_prot <- db_prot[Inclusion == "Oui",]
+setkey(db_prot, PATIENT)
+oor_counts <- sapply(db_prot, function(col) sum(col == "OOR <", na.rm = TRUE))
+#print(oor_counts)
+#A retirer car indosable dans >25% cas : GM-CSF, IL-1 beta, IL-6, IL-10, IL-15, IFN-gamma, IL-12 p70, IL-17 et S100A8
+cols_to_remove <- c("GM-CSF", "IL-1 beta", "IL-6", "IL-10", "IL-15", "IFN-gamma", "IL-12 p70", "IL-17", "S100A8")
+cols_to_keep <- colnames(db_prot)[!(colnames(db_prot) %in% cols_to_remove)]
+db_prot_clean <- db_prot[, ..cols_to_keep]
+db_prot_clean[, Inclusion:=NULL]
+db_prot_clean[, Numero_plan_plaque:=NULL]
+db_prot_clean[, Commentaire:=NULL]
+db_prot_clean[, Centre:=NULL]
+for(col_idx in 2:dim(db_prot_clean)[2] ){
+  col_name <- colnames(db_prot_clean)[col_idx]
+  # Supprimer les * au début
+  db_prot_clean[[col_name]] <- gsub("^\\*", "", db_prot_clean[[col_name]])
+  
+  # Remplacer "OOR <" par NA
+  db_prot_clean[[col_name]][db_prot_clean[[col_name]] == "OOR <"] <- NA
+  
+  # Convertir en numérique
+  db_prot_clean[[col_name]] <- as.numeric(db_prot_clean[[col_name]])
+  
+  # Index des valeurs négatives ou NA
+  idx_replace <- which(is.na(db_prot_clean[[col_name]]) | db_prot_clean[[col_name]] < 0)
+  
+  if(length(idx_replace) > 0) {
+    # Remplacement selon cytokine
+    if(col_name %in% c("CCL4", "CXCL1")) { # 
+      db_prot_clean[[col_name]][idx_replace] <- 10
+    } else if(col_name == "IFN-gamma") { #
+      db_prot_clean[[col_name]][idx_replace] <- 0.05
+    } else {
+      db_prot_clean[[col_name]][idx_replace] <- 0.1
+    }
+  }
+}
+write.table(db_prot_clean, 
+	"data/db_prot.txt",
+	row.names = FALSE
+)
+
