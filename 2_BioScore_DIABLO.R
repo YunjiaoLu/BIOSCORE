@@ -90,12 +90,14 @@ test.keepX <- list(clin = seq(1, 13, 1),
                    muta = seq(1, 15, 1),
                    prot = seq(1, 20, 1))
 
-tune.diablo.tcga <- tune.block.splsda(X, Y, ncomp = 2, 
-                              test.keepX = test.keepX, design = design,
-                              validation = 'Mfold', folds = 10, nrepeat = 50, 
-                              dist = "max.dist",
-			      progressBar = TRUE)
+tune.diablo.tcga <- tune.block.splsda(X, Y, ncomp = 2,
+	test.keepX = test.keepX, design = design,
+	validation = 'Mfold', folds = 10, nrepeat = 5,
+	dist = "max.dist",
+	SnowParam(workers = 5),
+	progressBar = TRUE)
 
+saveRDS(tune.diablo.tcga, "data/tune_diablo_design1.RDS")
 list.keepX <- tune.diablo.tcga$choice.keepX
 
 diablo.tcga <- block.splsda(X, Y, ncomp = 2, 
