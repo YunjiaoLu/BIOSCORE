@@ -1,6 +1,7 @@
 library(mixOmics)
 library(data.table)
 library(missForest)
+library(parallel)
 library(BiocParallel) # To enable MulticoreParam function
 db_clinique <- as.data.table(
 		read.table("data/db_clinique.txt",
@@ -35,8 +36,6 @@ rownames(db_clin) <- db_clin$PATIENT
 db_clin[, PATIENT:=NULL]
 db_clin[, CENTRE:=NULL]
 db_clin[, NMP_FINAL:=NULL]
-db_clin[, SEXE:=NULL]
-db_clin[, LDH:=NULL]
 rownames(db_muta_vaf) <- db_muta_vaf$PATIENT
 db_muta_vaf[, PATIENT:=NULL]
 rownames(db_prot) <- db_prot$PATIENT
@@ -72,7 +71,7 @@ Y <- as.factor(db_diag$RELECTURE_BOM_cat)
 
 
 set.seed(113) # for reproducibility
-test.keepX <- list(clin = seq(1, 13, 1),
+test.keepX <- list(clin = seq(1, 15, 1),
                    muta = seq(1, 11, 1),
                    prot = seq(1, 20, 1))
 ##############################
@@ -87,17 +86,11 @@ tune_diablo_bs_maha <- tune.block.splsda(X, Y, ncomp = 2,
 	test.keepX = test.keepX, design = design,
 	validation = 'Mfold', folds = 10, nrepeat = 1,
 	dist = c("mahalanobis.dist"),
-	SnowParam(workers = 10),
+	BPPARAM = SnowParam(workers = 10),
 	progressBar = TRUE)
 end.time <- Sys.time()
 print(paste0("Excecution time: ", end.time - start.time))
 
-tune_diablo_bs_max <- tune.block.splsda(X, Y, ncomp = 2,
-	test.keepX = test.keepX, design = design,
-	validation = 'Mfold', folds = 10, nrepeat = 1,
-	dist = c("max.dist"),
-	SnowParam(workers = 10),
-	progressBar = TRUE)
 tune_diablo_bs_centro <- tune.block.splsda(X, Y, ncomp = 2,
 	test.keepX = test.keepX, design = design,
 	validation = 'Mfold', folds = 10, nrepeat = 1,
@@ -107,7 +100,6 @@ tune_diablo_bs_centro <- tune.block.splsda(X, Y, ncomp = 2,
 	
 saveRDS(tune_diablo_bs_maha, "data/tune_diablo_design1_mahalanobis.RDS")
 saveRDS(tune_diablo_bs_centro, "data/tune_diablo_design1_centro.RDS")
-saveRDS(tune_diablo_bs_max, "data/tune_diablo_design1_max.RDS")
 ##############################
 # DIABLO_null - the results should be close to lasso
 ##############################
@@ -126,16 +118,6 @@ end.time <- Sys.time()
 print(paste0("Excecution time (5 workers): ", end.time - start.time))
 
 start.time <- Sys.time()
-tune_diablo_bs_max <- tune.block.splsda(X, Y, ncomp = 2,
-	test.keepX = test.keepX, design = design,
-	validation = 'Mfold', folds = 10, nrepeat = 1,
-	dist = c("max.dist"),
-	BPPARAM = SnowParam(workers = 10),
-	progressBar = TRUE)
-end.time <- Sys.time()
-print(paste0("Excecution time (10 workers): ", end.time - start.time))
-
-start.time <- Sys.time()
 tune_diablo_bs_centro <- tune.block.splsda(X, Y, ncomp = 2,
 	test.keepX = test.keepX, design = design,
 	validation = 'Mfold', folds = 10, nrepeat = 1,
@@ -147,7 +129,6 @@ print(paste0("Excecution time (12 workers): ", end.time - start.time))
 	
 saveRDS(tune_diablo_bs_maha, "data/tune_diablo_design0_mahalanobis.RDS")
 saveRDS(tune_diablo_bs_centro, "data/tune_diablo_design0_centro.RDS")
-saveRDS(tune_diablo_bs_max, "data/tune_diablo_design0_max.RDS")
 
 
 diablo_bs <- block.plsda(X, Y, ncomp = 2, design = design)
@@ -171,23 +152,24 @@ diablo_bs <- block.plsda(X, Y, ncomp = 2, design = design)
 # [29] "crit"                           "choice.ncomp"   
 #perf.diablo.tcga$error.rate  # Lists the different types of error rates
 
-# Plot of the error rates based on weighted vote
-pdf(file = "graphs/diablo_perf.pdf")
-plot(perf_diablo_bs)
-dev.off()
 
-
-tune_diablo_bs <- readRDS("data/tune_diablo_design0.RDS")
+################ Centroid distance - design = 0 ##################
+tune_diablo_bs <- readRDS("data/tune_diablo_design0_centro.RDS")
 list.keepX <- tune_diablo_bs$choice.keepX
 
 diablo_bs <- block.splsda(X, Y, ncomp = 2, 
                             keepX = list.keepX, design = design)
 
-perf_diablo_bs <- perf(diablo_bs, validation = 'Mfold', folds = 5,
-	nrepeat = 5, dist = 'max.dist')
+perf_diablo_bs <- perf(diablo_bs, validation = 'Mfold', folds = 10,
+	nrepeat = 5, dist = 'centroids.dist')
 selectVar(diablo_bs, block = 'clin', comp = 1)
 selectVar(diablo_bs, block = 'muta', comp = 1)
 selectVar(diablo_bs, block = 'prot', comp = 1)
+
+# Plot of the error rates based on weighted vote
+pdf(file = "graphs/diablo_perf.pdf")
+plot(perf_diablo_bs)
+dev.off()
 
 pdf(file = "graphs/diablo_diagnose_comp1.pdf")
 	plotDiablo(diablo_bs, ncomp = 1)
@@ -209,15 +191,186 @@ plotVar(diablo_bs, var.names = TRUE, style = 'graphics', legend = TRUE,
         col = c('darkorchid', 'brown1', 'lightgreen'),
         title = 'TCGA, DIABLO comp 1 - 2')
 dev.off()
-pdf(file = "graphs/diablo_auc.pdf")
+pdf(file = "graphs/diablo_variable_importance_comp1.pdf")
+plotLoadings(diablo_bs, comp = 1, contrib = 'max', method = 'median')
+dev.off()
+pdf(file = "graphs/diablo_variable_importance_comp2.pdf")
+plotLoadings(diablo_bs, comp = 2, contrib = 'max', method = 'median')
+dev.off()
+pdf(file = "graphs/diablo_auc_muta.pdf")
 auc.diablo_bs <- auroc(diablo_bs, roc.block = "muta", roc.comp = 2,
                    print = FALSE)
 dev.off()
-pdf(file = "graphs/diablo_prot_auc.pdf")
+pdf(file = "graphs/diablo_auc_prot.pdf")
 auc.diablo_bs <- auroc(diablo_bs, roc.block = "prot", roc.comp = 2,
                    print = FALSE)
 dev.off()
-pdf(file = "graphs/diablo_clin_auc.pdf")
+pdf(file = "graphs/diablo_auc_clin.pdf")
 auc.diablo_bs <- auroc(diablo_bs, roc.block = "clin", roc.comp = 2,
                    print = FALSE)
+dev.off() 
+################ Mahalanobis distance - design = 0 ##################
+tune_diablo_bs <- readRDS("data/tune_diablo_design0_mahalanobis.RDS")
+list.keepX <- tune_diablo_bs$choice.keepX
+
+diablo_bs <- block.splsda(X, Y, ncomp = 2, 
+                            keepX = list.keepX, design = design)
+
+perf_diablo_bs <- perf(diablo_bs, validation = 'Mfold', folds = 5,
+	nrepeat = 5, dist = 'mahalanobis.dist')
+
+# Plot of the error rates based on weighted vote
+pdf(file = "graphs/diablo_perf.pdf")
+plot(perf_diablo_bs)
 dev.off()
+pdf(file = "graphs/diablo_diagnose_comp1.pdf")
+	plotDiablo(diablo_bs, ncomp = 1)
+dev.off()
+pdf(file = "graphs/diablo_diagnose_comp2.pdf")
+	plotDiablo(diablo_bs, ncomp = 2)
+dev.off()
+pdf(file = "graphs/diablo_Indiv.pdf")
+plotIndiv(diablo_bs, ind.names = FALSE, legend = TRUE, 
+          title = 'TCGA, DIABLO comp 1 - 2')
+dev.off()
+pdf(file = "graphs/diablo_Arrow.pdf")
+plotArrow(diablo_bs, ind.names = FALSE, legend = TRUE, 
+          title = 'TCGA, DIABLO comp 1 - 2')
+dev.off()
+pdf(file = "graphs/diablo_Var.pdf")
+plotVar(diablo_bs, var.names = TRUE, style = 'graphics', legend = TRUE, 
+        pch = c(16, 17, 15), cex = c(0.5,0.5,0.5), 
+        col = c('darkorchid', 'brown1', 'lightgreen'),
+        title = 'TCGA, DIABLO comp 1 - 2')
+dev.off()
+pdf(file = "graphs/diablo_variable_importance_comp1.pdf")
+plotLoadings(diablo_bs, comp = 1, contrib = 'max', method = 'median')
+dev.off()
+pdf(file = "graphs/diablo_variable_importance_comp2.pdf")
+plotLoadings(diablo_bs, comp = 2, contrib = 'max', method = 'median')
+dev.off()
+pdf(file = "graphs/diablo_auc_muta.pdf")
+auc.diablo_bs <- auroc(diablo_bs, roc.block = "muta", roc.comp = 2,
+                   print = FALSE)
+dev.off()
+pdf(file = "graphs/diablo_auc_prot.pdf")
+auc.diablo_bs <- auroc(diablo_bs, roc.block = "prot", roc.comp = 2,
+                   print = FALSE)
+dev.off()
+pdf(file = "graphs/diablo_auc_clin.pdf")
+auc.diablo_bs <- auroc(diablo_bs, roc.block = "clin", roc.comp = 2,
+                   print = FALSE)
+dev.off() 
+
+
+design <- matrix(1, ncol = length(X), nrow = length(X), 
+                dimnames = list(names(X), names(X)))
+diag(design) <- 0
+################ Centroid distance - design = 1 ##################
+tune_diablo_bs <- readRDS("data/tune_diablo_design1_centro.RDS")
+list.keepX <- tune_diablo_bs$choice.keepX
+
+diablo_bs <- block.splsda(X, Y, ncomp = 2, 
+                            keepX = list.keepX, design = design)
+
+perf_diablo_bs <- perf(diablo_bs, validation = 'Mfold', folds = 10,
+	nrepeat = 5, dist = 'centroids.dist')
+selectVar(diablo_bs, block = 'clin', comp = 1)
+selectVar(diablo_bs, block = 'muta', comp = 1)
+selectVar(diablo_bs, block = 'prot', comp = 1)
+
+# Plot of the error rates based on weighted vote
+pdf(file = "graphs/diablo_perf.pdf")
+plot(perf_diablo_bs)
+dev.off()
+pdf(file = "graphs/diablo_diagnose_comp1.pdf")
+	plotDiablo(diablo_bs, ncomp = 1)
+dev.off()
+pdf(file = "graphs/diablo_diagnose_comp2.pdf")
+	plotDiablo(diablo_bs, ncomp = 2)
+dev.off()
+pdf(file = "graphs/diablo_Indiv.pdf")
+plotIndiv(diablo_bs, ind.names = FALSE, legend = TRUE, 
+          title = 'TCGA, DIABLO comp 1 - 2')
+dev.off()
+pdf(file = "graphs/diablo_Arrow.pdf")
+plotArrow(diablo_bs, ind.names = FALSE, legend = TRUE, 
+          title = 'TCGA, DIABLO comp 1 - 2')
+dev.off()
+pdf(file = "graphs/diablo_Var.pdf")
+plotVar(diablo_bs, var.names = TRUE, style = 'graphics', legend = TRUE, 
+        pch = c(16, 17, 15), cex = c(0.5,0.5,0.5), 
+        col = c('darkorchid', 'brown1', 'lightgreen'),
+        title = 'TCGA, DIABLO comp 1 - 2')
+dev.off()
+pdf(file = "graphs/diablo_variable_importance_comp1.pdf")
+plotLoadings(diablo_bs, comp = 1, contrib = 'max', method = 'median')
+dev.off()
+pdf(file = "graphs/diablo_variable_importance_comp2.pdf")
+plotLoadings(diablo_bs, comp = 2, contrib = 'max', method = 'median')
+dev.off()
+pdf(file = "graphs/diablo_auc_muta.pdf")
+auc.diablo_bs <- auroc(diablo_bs, roc.block = "muta", roc.comp = 2,
+                   print = FALSE)
+dev.off()
+pdf(file = "graphs/diablo_auc_prot.pdf")
+auc.diablo_bs <- auroc(diablo_bs, roc.block = "prot", roc.comp = 2,
+                   print = FALSE)
+dev.off()
+pdf(file = "graphs/diablo_auc_clin.pdf")
+auc.diablo_bs <- auroc(diablo_bs, roc.block = "clin", roc.comp = 2,
+                   print = FALSE)
+dev.off() 
+################ Mahalanobis distance - design = 1 ##################
+tune_diablo_bs <- readRDS("data/tune_diablo_design1_mahalanobis.RDS")
+list.keepX <- tune_diablo_bs$choice.keepX
+
+diablo_bs <- block.splsda(X, Y, ncomp = 2, 
+                            keepX = list.keepX, design = design)
+
+perf_diablo_bs <- perf(diablo_bs, validation = 'Mfold', folds = 10,
+	nrepeat = 5, dist = 'mahalanobis.dist')
+	
+# Plot of the error rates based on weighted vote
+pdf(file = "graphs/diablo_perf.pdf")
+plot(perf_diablo_bs)
+dev.off()
+
+pdf(file = "graphs/diablo_diagnose_comp1.pdf")
+	plotDiablo(diablo_bs, ncomp = 1)
+dev.off()
+pdf(file = "graphs/diablo_diagnose_comp2.pdf")
+	plotDiablo(diablo_bs, ncomp = 2)
+dev.off()
+pdf(file = "graphs/diablo_Indiv.pdf")
+plotIndiv(diablo_bs, ind.names = FALSE, legend = TRUE, 
+          title = 'TCGA, DIABLO comp 1 - 2')
+dev.off()
+pdf(file = "graphs/diablo_Arrow.pdf")
+plotArrow(diablo_bs, ind.names = FALSE, legend = TRUE, 
+          title = 'TCGA, DIABLO comp 1 - 2')
+dev.off()
+pdf(file = "graphs/diablo_Var.pdf")
+plotVar(diablo_bs, var.names = TRUE, style = 'graphics', legend = TRUE, 
+        pch = c(16, 17, 15), cex = c(0.5,0.5,0.5), 
+        col = c('darkorchid', 'brown1', 'lightgreen'),
+        title = 'TCGA, DIABLO comp 1 - 2')
+dev.off()
+pdf(file = "graphs/diablo_variable_importance_comp1.pdf")
+plotLoadings(diablo_bs, comp = 1, contrib = 'max', method = 'median')
+dev.off()
+pdf(file = "graphs/diablo_variable_importance_comp2.pdf")
+plotLoadings(diablo_bs, comp = 2, contrib = 'max', method = 'median')
+dev.off()
+pdf(file = "graphs/diablo_auc_muta.pdf")
+auc.diablo_bs <- auroc(diablo_bs, roc.block = "muta", roc.comp = 2,
+                   print = FALSE)
+dev.off()
+pdf(file = "graphs/diablo_auc_prot.pdf")
+auc.diablo_bs <- auroc(diablo_bs, roc.block = "prot", roc.comp = 2,
+                   print = FALSE)
+dev.off()
+pdf(file = "graphs/diablo_auc_clin.pdf")
+auc.diablo_bs <- auroc(diablo_bs, roc.block = "clin", roc.comp = 2,
+                   print = FALSE)
+dev.off() 

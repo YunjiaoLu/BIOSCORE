@@ -1,5 +1,6 @@
 library(mixOmics)
 library(data.table)
+set.seed(30) # For reproducibility 
 
 db_clinique <- as.data.table(
 		read.table("data/db_clinique.txt",
@@ -48,7 +49,6 @@ db_muta_vaf <- db_muta_vaf[, colnames(db_muta_vaf)[!is.element(colnames(db_muta_
 
 X <- db_muta_vaf
 result.plsda.muta <- plsda(X,Y, ncomp = 3)
-set.seed(30) # For reproducibility 
 perf.plsda.muta <- perf(result.plsda.muta, validation = 'Mfold', folds = 3, 
                   progressBar = TRUE,  # Set to TRUE to track progress
                   nrepeat = 10)         # We suggest nrepeat = 50
@@ -84,12 +84,9 @@ pdf(file = "graphs/plsda_muta_loadings_comp2.pdf")
 	name.var = var_name_short, comp = 2)
 dev.off()
 
-# splsda
+############ splsda ############
 test.keepX <- c(1:7)
 test.keepX
-##  [1]   1   2   3   4   5   6   7   8   9  10  20  30  40  50  60  70  80  90 100
-# This chunk takes ~ 2 min to run
-# Some convergence issues may arise but it is ok as this is run on CV folds
 tune_splsda_bs <- tune.splsda(X, Y, ncomp = 2, validation = 'Mfold', 
                                  folds = 5, dist = 'centroids.dist', 
                                  test.keepX = test.keepX, nrepeat = 10)
@@ -165,46 +162,42 @@ pdf(file = "graphs/plsda_muta_loadings_comp2.pdf")
 	comp = 2)
 dev.off()
 
-# splsda
-test.keepX <- c(1:12)
+############ splsda ############
+test.keepX <- c(1:15)
 test.keepX
-##  [1]   1   2   3   4   5   6   7   8   9  10  20  30  40  50  60  70  80  90 100
-# This chunk takes ~ 2 min to run
-# Some convergence issues may arise but it is ok as this is run on CV folds
-tune_splsda_bs <- tune.splsda(X, Y, ncomp = 1, validation = 'Mfold', 
+tune_splsda_bs <- tune.splsda(X, Y, ncomp = 2, validation = 'Mfold', 
                                  folds = 5, dist = 'centroids.dist', 
                                  test.keepX = test.keepX, nrepeat = 10)
                                  
 head(tune_splsda_bs$error.rate)            
-pdf(file = "graphs/splsda_perf.pdf")
+pdf(file = "graphs/splsda_tune.pdf")
 	plot(tune_splsda_bs, sd = TRUE)
 dev.off()   
 
 select_keepX <- tune_splsda_bs$choice.keepX
-splsda_bs <- splsda(X, Y, ncomp = 1, keepX = select_keepX)
+splsda_bs <- splsda(X, Y, ncomp = 2, keepX = select_keepX)
 perf_splsda_bs <- perf(splsda_bs, folds = 5, validation = "Mfold", 
                   dist = "centroids.dist", progressBar = FALSE, nrepeat = 10)
-                  
+
+pdf(file = "graphs/splsda_perf.pdf")
+	plot(perf_splsda_bs, sd = TRUE, legend.position = 'horizontal')
+dev.off()          
 pdf(file = "graphs/plsda_muta_Indiv_comp12_noxylim.pdf")
-	plotIndiv(perf_splsda_bs, group = Y, ind.names = TRUE,
+	plotIndiv(splsda_bs, group = Y, ind.names = TRUE,
 		legend = TRUE,
 		title = 'PLS, comp 1 - 2'
 	) # plot the samples
 dev.off()
 
-var_name_short <- substr(colnames(X), 1, nchar(colnames(X))-4)
 pdf(file = "graphs/plsda_muta_Var_comp12.pdf")
-	plotVarperf_splsda_bs, comp = c(1,2),
-		var.names = list(var_name_short), cex = 3
+	plotVar(splsda_bs, comp = c(1,2), cex = 3
 	)
 dev.off()
 pdf(file = "graphs/plsda_muta_loadings_comp1.pdf")
-	plotLoadings(splsda_bs, method = 'mean', contrib = 'max',
-	name.var = var_name_short, comp = 1)
+	plotLoadings(splsda_bs, method = 'mean', contrib = 'max', comp = 1)
 dev.off()
 pdf(file = "graphs/plsda_muta_loadings_comp2.pdf")
-	plotLoadings(perf_splsda_bs, method = 'mean', contrib = 'max',
-	name.var = var_name_short, comp = 2)
+	plotLoadings(splsda_bs, method = 'mean', contrib = 'max', comp = 2)
 dev.off()
 ############################
 # sPLS for cytokine data
@@ -246,6 +239,42 @@ pdf(file = "graphs/plsda_muta_loadings_comp2.pdf")
 	comp = 2)
 dev.off()
 
-############################
-# DIABLO
-############################
+############ splsda ############
+test.keepX <- c(1:20)
+test.keepX
+
+tune_splsda_bs <- tune.splsda(X, Y, ncomp = 2, validation = 'Mfold', 
+                                 folds = 5, dist = 'centroids.dist', 
+                                 test.keepX = test.keepX, nrepeat = 10)
+                                 
+head(tune_splsda_bs$error.rate)            
+pdf(file = "graphs/splsda_tune.pdf")
+	plot(tune_splsda_bs, sd = TRUE)
+dev.off()   
+
+select_keepX <- tune_splsda_bs$choice.keepX
+splsda_bs <- splsda(X, Y, ncomp = 2, keepX = select_keepX)
+perf_splsda_bs <- perf(splsda_bs, folds = 5, validation = "Mfold", 
+                  dist = "centroids.dist", progressBar = FALSE, nrepeat = 10)
+
+pdf(file = "graphs/splsda_perf.pdf")
+	plot(perf_splsda_bs, sd = TRUE, legend.position = 'horizontal')
+dev.off()          
+pdf(file = "graphs/plsda_muta_Indiv_comp12_noxylim.pdf")
+	plotIndiv(splsda_bs, group = Y, ind.names = TRUE,
+		legend = TRUE,
+		title = 'PLS, comp 1 - 2'
+	) # plot the samples
+dev.off()
+
+pdf(file = "graphs/plsda_muta_Var_comp12.pdf")
+	plotVar(splsda_bs, comp = c(1,2), cex = 3
+	)
+dev.off()
+pdf(file = "graphs/plsda_muta_loadings_comp1.pdf")
+	plotLoadings(splsda_bs, method = 'mean', contrib = 'max', comp = 1)
+dev.off()
+pdf(file = "graphs/plsda_muta_loadings_comp2.pdf")
+	plotLoadings(splsda_bs, method = 'mean', contrib = 'max', comp = 2)
+dev.off()
+
