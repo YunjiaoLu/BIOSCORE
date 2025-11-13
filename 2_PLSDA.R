@@ -62,6 +62,9 @@ pdf(file = "graphs/plsda_perf.pdf")
 dev.off()
 
 result.plsda.muta <- plsda(X,Y, ncomp = 2)
+perf.plsda.muta <- perf(result.plsda.muta, validation = 'Mfold', folds = 3, 
+                  progressBar = TRUE,  # Set to TRUE to track progress
+                  nrepeat = 10)         # We suggest nrepeat = 50
 pdf(file = "graphs/plsda_muta_Indiv_comp12_noxylim.pdf")
 	plotIndiv(result.plsda.muta, group = Y, ind.names = TRUE,
 		legend = TRUE,
@@ -121,6 +124,27 @@ dev.off()
 pdf(file = "graphs/plsda_muta_loadings_comp2.pdf")
 	plotLoadings(splsda_bs, method = 'mean', contrib = 'max',
 	name.var = var_name_short, comp = 2)
+dev.off()
+
+pdf(file = "graphs/plsda_muta_variable_stability.pdf",width = 12, height = 6)
+par(mfrow=c(1,2))
+# For component 1
+stable.comp1 <- perf_splsda_bs$features$stable$comp1
+names(stable.comp1) <- substr(names(stable.comp1), 1, nchar(names(stable.comp1))-4)
+barplot(stable.comp1, xlab = '', 
+        ylab = 'Stability frequency',
+        main = 'Feature stability for comp = 1',
+        las = 2,
+        )
+
+# For component 2
+stable.comp2 <- perf_splsda_bs$features$stable$comp2
+names(stable.comp2) <- substr(names(stable.comp2), 1, nchar(names(stable.comp2))-4)
+barplot(stable.comp2, xlab = '', 
+        ylab = 'Stability frequency',
+        main = 'Feature stability for comp = 2',
+        las = 2)
+par(mfrow=c(1,1))
 dev.off()
 ############################
 # sPLS for clinical data
@@ -198,6 +222,25 @@ pdf(file = "graphs/plsda_muta_loadings_comp1.pdf")
 dev.off()
 pdf(file = "graphs/plsda_muta_loadings_comp2.pdf")
 	plotLoadings(splsda_bs, method = 'mean', contrib = 'max', comp = 2)
+dev.off()
+pdf(file = "graphs/plsda_muta_variable_stability.pdf",width = 12, height = 6)
+par(mfrow=c(1,2))
+# For component 1
+stable.comp1 <- perf_splsda_bs$features$stable$comp1
+barplot(stable.comp1, xlab = '', 
+        ylab = 'Stability frequency',
+        main = 'Feature stability for comp = 1',
+        las = 2,
+        cex.names = 0.65)
+
+# For component 2
+stable.comp2 <- perf_splsda_bs$features$stable$comp2
+barplot(stable.comp2, xlab = '', 
+        ylab = 'Stability frequency',
+        main = 'Feature stability for comp = 2',
+        las = 2,
+        cex.names = 0.65)
+par(mfrow=c(1,1))
 dev.off()
 ############################
 # sPLS for cytokine data
@@ -277,4 +320,22 @@ dev.off()
 pdf(file = "graphs/plsda_muta_loadings_comp2.pdf")
 	plotLoadings(splsda_bs, method = 'mean', contrib = 'max', comp = 2)
 dev.off()
+pdf(file = "graphs/plsda_muta_variable_stability.pdf",width = 12, height = 6)
+par(mfrow=c(1,2))
+# For component 1
+stable.comp1 <- perf_splsda_bs$features$stable$comp1
+barplot(stable.comp1, xlab = '', 
+        ylab = 'Stability frequency',
+        main = 'Feature stability for comp = 1',
+        las = 2,
+        cex.names = 0.65)
 
+# For component 2
+stable.comp2 <- perf_splsda_bs$features$stable$comp2
+barplot(stable.comp2, xlab = '', 
+        ylab = 'Stability frequency',
+        main = 'Feature stability for comp = 2',
+        las = 2,
+        cex.names = 0.65)
+par(mfrow=c(1,1))
+dev.off()
