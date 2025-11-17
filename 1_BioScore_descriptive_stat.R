@@ -65,7 +65,7 @@ write.table(db_clinique,
 	row.names = FALSE
 )
 
-db_diag <- merge(DataG[, c("PATIENT", "NMP_FINAL", "RELECTURE_BOM_MF", "RELECTURE_BOM_cat")], Data_edited[, c("PATIENT","RELECTURE_BOM2")], by = "PATIENT")
+db_diag <- merge(DataG[, c("PATIENT", "NMP_FINAL","RELECTURE_BOM_MF", "RELECTURE_BOM_cat")], Data_edited[, c("PATIENT","RELECTURE_BOM2")], by = "PATIENT")
 summary(db_diag)
 write.table(db_diag, "data/db_diag.txt", row.names = FALSE)
 # Définir les couleurs manuellement (modifiable)

@@ -22,12 +22,21 @@ setkey(db_muta_vaf, PATIENT) # sort the table by variable PATIENT
 setkey(db_clinique, PATIENT)
 setkey(db_diag, PATIENT)
 db_diag$RELECTURE_BOM_MF[db_diag$RELECTURE_BOM_MF=="0/1"] <- 1
-#db_diag <- db_diag[RELECTURE_BOM_MF %in% c(0,1,2,3),]
-db_diag <- db_diag[RELECTURE_BOM_cat %in% c("ET", "MFP", "preMF"),]
+
+# Using BM RELECTURE as Y variable
+# db_diag <- db_diag[RELECTURE_BOM_cat %in% c("ET", "MFP", "preMF"),]
+# Y <- as.factor(db_diag$RELECTURE_BOM_cat)
+
+# Using niveau de fibrose(fibrosis level) as Y variable
+db_diag <- db_diag[RELECTURE_BOM_MF %in% c("0", "1", "2", "3")]
+Y <- as.factor(db_diag$RELECTURE_BOM_MF)
+
+# Using Final diagnose of the adjudication commitee as Y variable
+db_diag <- db_diag[NMP_FINAL %in% c("MFP", "PreMF", "TE")]
+Y <- as.factor(db_diag$NMP_FINAL)
 ############################
 # sPLS for NGS data
 ############################
-Y <- as.factor(db_diag$RELECTURE_BOM_cat)
 db_muta_vaf <- db_muta_vaf[PATIENT %in% db_diag$PATIENT]
 db_muta_vaf[, PATIENT:=NULL]
 
