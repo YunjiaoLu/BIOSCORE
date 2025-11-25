@@ -80,6 +80,20 @@ db_muta_vaf <- db_muta_vaf[, colnames(db_muta_vaf)[!is.element(colnames(db_muta_
 
 ###### Manually select variables + group protein data into three ######
 db_clin_sel <- db_clin_imp$ximp[, c("MESURE_RATE", "NFS_HB_VAL", "NFS_MYELEMIE_VAL", "CD34_CIRCULANTES_VALEUR", "NFS_PLAQUETTES_VAL")]
+# clin_G1 <- c("MESURE_RATE", "NFS_MYELEMIE_VAL", "CD34_CIRCULANTES_VALEUR")
+# clin_G2 <- "NFS_HB_VAL"
+# clin_G3 <- "NFS_PLAQUETTES_VAL"
+# db_clin_scaled <- apply(db_clin_sel, 2, function(x) {(x - mean(x))/sd(x)})
+# Var_G1 <- db_clin_scaled[, clin_G1]
+# Var_G2 <- db_clin_scaled[, clin_G2]
+# Var_G3 <- db_clin_scaled[, clin_G3]
+# db_clin_grouped <- data.frame(matrix(nrow = dim(db_clin_scaled)[1], ncol = 3))
+# colnames(db_clin_grouped) <- c("Var_G1", "Var_G2", "Var_G3")
+# db_clin_grouped[,"Var_G1"] <- apply(Var_G1, 1, mean)
+# db_clin_grouped[,"Var_G2"] <- Var_G2
+# db_clin_grouped[,"Var_G3"] <- Var_G3
+
+
 db_muta_sel <- db_muta_vaf[, c("ASXL1_VAF", "JAK2_DRIVER", "CALR_DRIVER", "MPL_DRIVER", "SRSF2_VAF")]
 
 G1 <- c("TIMP.1", "IL1b", "CCL4", "IL.1RA", "CXCL10")
@@ -123,7 +137,7 @@ test.keepX <- list(clin = seq(1, dim(X[[1]])[2], 1),
 ##############################
 # DIABLO_full - the results should be close to clustering
 ##############################
-design <- matrix(1, ncol = length(X), nrow = length(X), 
+design <- matrix(0, ncol = length(X), nrow = length(X), 
                 dimnames = list(names(X), names(X)))
 diag(design) <- 0
 
@@ -136,7 +150,7 @@ diag(design) <- 0
 # end.time <- Sys.time()
 
 start.time <- Sys.time()
-tune_diablo_bs_maha <- tune.block.splsda(X, Y, ncomp = 2,
+tune_diablo_bs_maha <- tune.block.splsda(X, Y, ncomp = 3,
 	test.keepX = test.keepX, design = design,
 	validation = 'Mfold', folds = 10, nrepeat = 10,
 	dist = c("mahalanobis.dist"),
@@ -144,7 +158,7 @@ tune_diablo_bs_maha <- tune.block.splsda(X, Y, ncomp = 2,
 	progressBar = TRUE)
 end.time <- Sys.time()
 print(paste0("Excecution time: ", end.time - start.time))
-saveRDS(tune_diablo_bs_maha, paste0("data/tune_diablo_design1_mahalanobis_BOM_manuelv.RDS"))
+saveRDS(tune_diablo_bs_maha, paste0("data/tune_diablo_design0_mahalanobis_BOM_manuelv_groupprot.RDS"))
 
 # tune_diablo_bs_centro <- tune.block.splsda(X, Y, ncomp = 2,
 # 	test.keepX = test.keepX, design = design,
@@ -153,10 +167,10 @@ saveRDS(tune_diablo_bs_maha, paste0("data/tune_diablo_design1_mahalanobis_BOM_ma
 # 	BPPARAM = MulticoreParam(detectCores()-2),
 # 	progressBar = TRUE)
 # 	
-# saveRDS(tune_diablo_bs_centro, "data/tune_diablo_design1_centro.RDS")
+# saveRDS(tune_diablo_bs_centro, "data/tune_diablo_design0_centro.RDS")
 
 ################ Centroid distance - design = 1 ##################
-# tune_diablo_bs <- readRDS("data/tune_diablo_design1_centro.RDS")
+# tune_diablo_bs <- readRDS("data/tune_diablo_design0_centro.RDS")
 # list.keepX <- tune_diablo_bs$choice.keepX
 # 
 # diablo_bs <- block.splsda(X, Y, ncomp = 2, 
@@ -210,63 +224,105 @@ saveRDS(tune_diablo_bs_maha, paste0("data/tune_diablo_design1_mahalanobis_BOM_ma
 # auc.diablo_bs <- auroc(diablo_bs, roc.block = "clin", roc.comp = 2,
 #                    print = FALSE)
 # dev.off() 
-################ Mahalanobis distance - design = 1 ##################
-tune_diablo_bs <- readRDS(paste0("data/tune_diablo_design1_mahalanobis_BOM_manuelv.RDS"))
+################ Mahalanobis distance - design = 0 ##################
+tune_diablo_bs <- readRDS(paste0("data/tune_diablo_design0_mahalanobis_BOM_manuelv_groupprot.RDS"))
 list.keepX <- tune_diablo_bs$choice.keepX
-
-diablo_bs <- block.splsda(X, Y, ncomp = 2, 
+ncomp_keep = tune_diablo_bs$choice.ncomp$ncomp
+# ncomp_keep = 2
+list.keepX <- lapply(list.keepX, function(x) {x[1:ncomp_keep]})
+diablo_bs <- block.splsda(X, Y, ncomp = ncomp_keep, 
                             keepX = list.keepX, design = design)
 
 perf_diablo_bs <- perf(diablo_bs, validation = 'Mfold', folds = 10,
 	nrepeat = 5, dist = 'mahalanobis.dist')
 
 WeightedVote_ER <- perf_diablo_bs$WeightedVote.error.rate$mahalanobis.dist
-print(xtable(WeightedVote_ER, digits = 4, type="latex"), file=paste0("data/WeightedVote_ER_design1_BOM.tex"))
+print(xtable(WeightedVote_ER, digits = 4, type="latex"), file=paste0("data/WeightedVote_ER_design0_BOM.tex"))
 
-pdf(file = paste0("graphs/BOM/DIABLO_BOM_design1/diablo_tune.pdf"))
-	plot(tune_diablo_bs, sd = TRUE)
-dev.off()   
-
-pdf(file = paste0("graphs/BOM/DIABLO_BOM_design1/diablo_perf.pdf"))
+pdf(file = paste0("graphs/BOM/DIABLO_BOM_design0/diablo_perf.pdf"))
 plot(perf_diablo_bs)
 dev.off()
 
-pdf(file = paste0("graphs/BOM/DIABLO_BOM_design1/diablo_diagnose_comp1.pdf"))
+pdf(file = paste0("graphs/BOM/DIABLO_BOM_design0/diablo_diagnose_comp1.pdf"))
 	plotDiablo(diablo_bs, ncomp = 1)
 dev.off()
-pdf(file = paste0("graphs/BOM/DIABLO_BOM_design1/diablo_diagnose_comp2.pdf"))
+
+pdf(file = paste0("graphs/BOM/DIABLO_BOM_design0/diablo_diagnose_comp2.pdf"))
 	plotDiablo(diablo_bs, ncomp = 2)
 dev.off()
-pdf(file = paste0("graphs/BOM/DIABLO_BOM_design1/diablo_Indiv.pdf"))
-plotIndiv(diablo_bs, ind.names = FALSE, legend = TRUE, 
-          title = 'TCGA, DIABLO comp 1 - 2')
+
+pdf(file = paste0("graphs/BOM/DIABLO_BOM_design0/diablo_Indiv_comp12.pdf"), width = 10, height = 8)
+plotIndiv(diablo_bs, ind.names = FALSE, legend = TRUE, asp = 1, 
+          title = 'DIABLO comp 1 - 2')
 dev.off()
-pdf(file = paste0("graphs/BOM/DIABLO_BOM_design1/diablo_Arrow.pdf"))
-plotArrow(diablo_bs, ind.names = FALSE, legend = TRUE, 
-          title = 'TCGA, DIABLO comp 1 - 2')
+
+
+if(ncomp_keep == 3){
+	pdf(file = paste0("graphs/BOM/DIABLO_BOM_design0/diablo_Indiv_comp23.pdf"), width = 10, height = 8)
+		plotIndiv(diablo_bs, ind.names = FALSE, legend = TRUE, asp = 1, comp = c(2,3), 
+			  title = 'DIABLO comp 2 - 3')
+	dev.off()
+	
+	pdf(file = paste0("graphs/BOM/DIABLO_BOM_design0/diablo_arrow_comp23.pdf"),  width = 10, height = 8)
+		plotArrow(diablo_bs, ind.names = FALSE, legend = TRUE, asp = 1, comp = c(2,3),
+			  title = 'DIABLO comp 2 - 3')
+	dev.off()
+	
+	pdf(file = paste0("graphs/BOM/DIABLO_BOM_design0/diablo_var_comp23.pdf"))
+		plotVar(diablo_bs, var.names = TRUE, style = 'graphics', legend = TRUE, 
+			pch = c(16, 17, 15), cex = c(0.5,0.5,0.5), 
+			col = c('darkorchid', 'brown1', 'lightgreen'), comp = c(2,3),
+			title = 'DIABLO comp 1 - 2')
+	dev.off()
+	pdf(file = paste0("graphs/BOM/DIABLO_BOM_design0/diablo_variable_importance_comp3.pdf"))
+		plotLoadings(diablo_bs, comp = 3, contrib = 'max', method = 'mean', 
+          title = 'DIABLO comp 3')
+	dev.off()
+	
+	pdf(file = paste0("graphs/BOM/DIABLO_BOM_design0/heatmap_comp3.pdf"))
+		cimDiablo(diablo_bs, color.blocks = c('darkorchid', 'brown1', 'lightgreen'), 
+			comp = 3, margin=c(8,20), legend.position = "right")
+	dev.off()
+}
+
+pdf(file = paste0("graphs/BOM/DIABLO_BOM_design0/diablo_arrow_comp12.pdf"),  width = 10, height = 8)
+plotArrow(diablo_bs, ind.names = FALSE, legend = TRUE, asp = 1, 
+          title = 'DIABLO comp 1 - 2')
 dev.off()
-pdf(file = paste0("graphs/BOM/DIABLO_BOM_design1/diablo_Var.pdf"))
+
+pdf(file = paste0("graphs/BOM/DIABLO_BOM_design0/diablo_var_comp12.pdf"))
 plotVar(diablo_bs, var.names = TRUE, style = 'graphics', legend = TRUE, 
         pch = c(16, 17, 15), cex = c(0.5,0.5,0.5), 
         col = c('darkorchid', 'brown1', 'lightgreen'),
-        title = 'TCGA, DIABLO comp 1 - 2')
+        title = 'DIABLO comp 1 - 2')
 dev.off()
-pdf(file = paste0("graphs/BOM/DIABLO_BOM_design1/diablo_variable_importance_comp1.pdf"))
-plotLoadings(diablo_bs, comp = 1, contrib = 'max', method = 'mean')
+pdf(file = paste0("graphs/BOM/DIABLO_BOM_design0/diablo_variable_importance_comp1.pdf"))
+plotLoadings(diablo_bs, comp = 1, contrib = 'max', method = 'mean', 
+          title = 'DIABLO comp 1')
 dev.off()
-pdf(file = paste0("graphs/BOM/DIABLO_BOM_design1/diablo_variable_importance_comp2.pdf"))
-plotLoadings(diablo_bs, comp = 2, contrib = 'max', method = 'mean')
+pdf(file = paste0("graphs/BOM/DIABLO_BOM_design0/diablo_variable_importance_comp2.pdf"))
+plotLoadings(diablo_bs, comp = 2, contrib = 'max', method = 'mean', 
+          title = 'DIABLO comp 2')
 dev.off()
-pdf(file = paste0("graphs/BOM/DIABLO_BOM_design1/diablo_auc_muta.pdf"))
-auc.diablo_bs <- auroc(diablo_bs, roc.block = "muta", roc.comp = 2,
+
+pdf(file = paste0("graphs/BOM/DIABLO_BOM_design0/heatmap_comp1.pdf"))
+	cimDiablo(diablo_bs, color.blocks = c('darkorchid', 'brown1', 'lightgreen'), 
+		comp = 1, margin=c(8,20), legend.position = "right")
+dev.off()
+pdf(file = paste0("graphs/BOM/DIABLO_BOM_design0/heatmap_comp2.pdf"))
+	cimDiablo(diablo_bs, color.blocks = c('darkorchid', 'brown1', 'lightgreen'), 
+		comp = 2, margin=c(8,20), legend.position = "right")
+dev.off()
+pdf(file = paste0("graphs/BOM/DIABLO_BOM_design0/diablo_auc_muta.pdf"))
+auc.diablo_bs <- auroc(diablo_bs, roc.block = "muta", roc.comp = ncomp_keep,
                    print = FALSE)
 dev.off()
-pdf(file = paste0("graphs/BOM/DIABLO_BOM_design1/diablo_auc_prot.pdf"))
-auc.diablo_bs <- auroc(diablo_bs, roc.block = "prot", roc.comp = 2,
+pdf(file = paste0("graphs/BOM/DIABLO_BOM_design0/diablo_auc_prot.pdf"))
+auc.diablo_bs <- auroc(diablo_bs, roc.block = "prot", roc.comp = ncomp_keep,
                    print = FALSE)
 dev.off()
-pdf(file = paste0("graphs/BOM/DIABLO_BOM_design1/diablo_auc_clin.pdf"))
-auc.diablo_bs <- auroc(diablo_bs, roc.block = "clin", roc.comp = 2,
+pdf(file = paste0("graphs/BOM/DIABLO_BOM_design0/diablo_auc_clin.pdf"))
+auc.diablo_bs <- auroc(diablo_bs, roc.block = "clin", roc.comp = ncomp_keep,
                    print = FALSE)
 dev.off() 
 
