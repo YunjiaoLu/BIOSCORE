@@ -18,14 +18,6 @@ table(DataG$RELECTURE_BOM)
 table(DataG$NMP_FINAL,DataG$CENTRE)
 DataG$NMP_FINAL[DataG$NMP_FINAL == "PréMF"] = "PreMF"
 
-RELECTURE_BOM_cat <- rep("", dim(DataG)[1])
-RELECTURE_BOM_cat[is.element(DataG$RELECTURE_BOM, c("inclassé", "inclassée", "Inclassée", "NE", "NF", "non contributif", "non contributif TE", "non contribtif TE/"))] <- "non_classified"
-RELECTURE_BOM_cat[is.element(DataG$RELECTURE_BOM, c("préfib", "PréMF", "préMF", "Pré-MF", "plutôt MF pré-fibrotique", "inclassée plutôt MF pré-fibrotique", " inclassée plutôt MF",
-                                                    "Inclassée plutôt MF préfib", "inclassée plutôt préMF", "inclassée plutôt MF préfib"))] <- "preMF"
-RELECTURE_BOM_cat[is.element(DataG$RELECTURE_BOM, c("inclassée plutôt TE GEBOM", "TE", "TE+MASTOCYTOSE"))] <- "ET"
-RELECTURE_BOM_cat[is.element(DataG$RELECTURE_BOM, c("MF"))] <- "MFP"
-DataG$RELECTURE_BOM_cat <- RELECTURE_BOM_cat
-
 variables_clin <- c("PATIENT",
                     "CENTRE",
                     "NMP_FINAL",
@@ -67,7 +59,7 @@ write.table(db_clinique,
 	row.names = FALSE
 )
 
-db_diag <- merge(DataG[, c("PATIENT", "NMP_FINAL", "RELECTURE_BOM_cat")], Data_edited[, c("PATIENT","RELECTURE_BOM2")], by = "PATIENT")
+db_diag <- merge(DataG[, c("PATIENT", "NMP_FINAL")], Data_edited[, c("PATIENT","RELECTURE_BOM2")], by = "PATIENT")
 db_diag <- merge(db_diag, Data_Fibrose, by = "PATIENT")
 summary(db_diag)
 write.table(db_diag, "data/db_diag.txt", row.names = FALSE)
