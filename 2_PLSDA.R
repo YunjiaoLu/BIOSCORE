@@ -26,8 +26,8 @@ db_diag$FIBROSE_POUR_DIABLO[db_diag$FIBROSE_POUR_DIABLO=="3"] <- 2
 Var_Y <- "BOM"
 if (Var_Y == "BOM") {
 	# Using BM RELECTURE as Y variable
-	db_diag <- db_diag[RELECTURE_BOM_cat %in% c("ET", "MFP", "preMF"),]
-	Y <- as.factor(db_diag$RELECTURE_BOM_cat)
+	db_diag <- db_diag[RELECTURE_BOM2 %in% c("TE", "MFP", "preMF"),]
+	Y <- as.factor(db_diag$RELECTURE_BOM2)
 }else if(Var_Y == "FINAL"){
 	# Using Final diagnose of the adjudication commitee as Y variable
 	db_diag <- db_diag[NMP_FINAL %in% c("MFP", "PreMF", "TE")]
@@ -269,7 +269,7 @@ db_prot[, PATIENT:=NULL]
 X <- db_prot
 if (Var_Y == "BOM") {
 	# Using BM RELECTURE as Y variable
-	Y <- as.factor(db_diag$RELECTURE_BOM_cat)
+	Y <- as.factor(db_diag$RELECTURE_BOM2)
 }else if(Var_Y == "FINAL"){
 	# Using Final diagnose of the adjudication commitee as Y variable
 	Y <- as.factor(db_diag$NMP_FINAL)

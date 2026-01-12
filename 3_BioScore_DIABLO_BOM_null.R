@@ -28,8 +28,8 @@ db_diag$FIBROSE_POUR_DIABLO[db_diag$FIBROSE_POUR_DIABLO=="0/1"] <- 1
 db_diag$FIBROSE_POUR_DIABLO[db_diag$FIBROSE_POUR_DIABLO=="3"] <- 2
 
 # Using BM RELECTURE as Y variable
-db_diag <- db_diag[RELECTURE_BOM_cat %in% c("ET", "MFP", "preMF"),]
-Y <- as.factor(db_diag$RELECTURE_BOM_cat)
+db_diag <- db_diag[RELECTURE_BOM2 %in% c("TE", "MFP", "preMF"),]
+Y <- as.factor(db_diag$RELECTURE_BOM2)
 
 
 PATIENT_id <- db_diag$PATIENT[is.element(db_diag$PATIENT, db_prot$PATIENT)]
@@ -128,7 +128,7 @@ rownames(db_diag) <- db_diag$PATIENT
 
 
 # Using BM RELECTURE as Y variable
-Y <- as.factor(db_diag$RELECTURE_BOM_cat)
+Y <- as.factor(db_diag$RELECTURE_BOM2)
 
 set.seed(113) # for reproducibility
 test.keepX <- list(clin = seq(1, dim(X[[1]])[2], 1),

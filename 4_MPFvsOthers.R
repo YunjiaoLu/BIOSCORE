@@ -1,5 +1,31 @@
+########################################
+# Response to Damien Luque paz's email on 3 December 2025
+# Compare AUC using 1 - all variables, 2 - clinic variables (without CD34+), and 3 - clinic variables (without CD34+) and NGS data
+# Using both sPLA-DA and LASSO	
+# Parameters :
+# 	Design matrix = 1 (justification: it respects better the agreement among the three datasets)
+# 	Distance for clustering: Mahalanobis
+########################################
+
+############### Functions ##################
+svd_score <- function(df){
+	svd_decom <- svd(df)
+	svd_score <- df %*% svd_decom$v[,1]
+	mean_score <- apply(df, 1, mean)
+	if (cor(mean_score, svd_score)<0){
+		svd_score <- -svd_score
+	}
+	return(svd_score)
+}
+
 library(mixOmics)
+library(glmnet)
 library(data.table)
+library(missForest)
+library(parallel)
+library(BiocParallel) # To enable MulticoreParam function
+library(ROCR)
+library(dplyr)
 set.seed(30) # For reproducibility 
 
 db_clinique <- as.data.table(
@@ -10,448 +36,299 @@ db_muta_vaf <- as.data.table(
 	read.table("data/db_muta_vaf.txt",
 		header = TRUE)
 )
-db_prot <- as.data.table(
-	read.table("data/db_prot.txt",
-		header = TRUE)
-)
 db_diag <- as.data.table(
 	read.table("data/db_diag.txt",
 		header = TRUE)	
+)
+db_prot <- as.data.table(
+	read.table("data/db_prot.txt",
+		header = TRUE)
 )
 setkey(db_muta_vaf, PATIENT) # sort the table by variable PATIENT
 setkey(db_clinique, PATIENT)
 setkey(db_diag, PATIENT)
 
-db_diag$FIBROSE_POUR_DIABLO[db_diag$FIBROSE_POUR_DIABLO=="3"] <- 2
-Var_Y <- "BOM"
+Var_Y <- "FINAL"
 if (Var_Y == "BOM") {
-	# Using BM RELECTURE as Y variable
-	db_diag <- db_diag[RELECTURE_BOM_cat %in% c("ET", "MFP", "preMF"),]
-	Y <- as.factor(db_diag$RELECTURE_BOM_cat)
+	# Using BOM RELECTURE as Y variable
+	db_diag <- db_diag[RELECTURE_BOM2 %in% c("TE", "MFP", "preMF"),]
+	Y <- as.factor(ifelse(db_diag$RELECTURE_BOM2=="MFP", 1, 0))
 }else if(Var_Y == "FINAL"){
 	# Using Final diagnose of the adjudication commitee as Y variable
+	# Remove patients classified as NE by BOM sample review
+	db_diag <- db_diag[db_diag$RELECTURE_BOM2 != "NE",]
 	db_diag <- db_diag[NMP_FINAL %in% c("MFP", "PreMF", "TE")]
-	Y <- as.factor(db_diag$NMP_FINAL)
-}else if(Var_Y == "FIBROSE"){
-	# Using niveau de fibrose(fibrosis level) as Y variable
-	db_diag <- db_diag[FIBROSE_POUR_DIABLO %in% c("0", "1", "2")]
-	Y <- as.factor(db_diag$FIBROSE_POUR_DIABLO)
+	Y <- as.factor(ifelse(db_diag$NMP_FINAL=="MFP", 1, 0))
 }
 
-# Create TN variable in db_muta_vaf
-db_muta_vaf[, TN_DRIVER:=(JAK2_DRIVER == 0 & CALR_DRIVER == 0 & MPL_DRIVER ==0)]
-############################
-# sPLS for NGS data
-############################
-db_muta_vaf <- db_muta_vaf[PATIENT %in% db_diag$PATIENT]
-db_muta_vaf[, PATIENT:=NULL]
+### Split train and test set by proportional stratified sampling
 
+# data block diagnose
+train_diag <- db_diag %>% 
+	group_by(NMP_FINAL) %>% 
+	sample_frac(0.67)
+test_diag <- subset(db_diag, subset = !is.element(db_diag$PATIENT, train_diag$PATIENT))
+
+# data block clinique: remove CD34+
+db_clinique <- subset(db_clinique, select = -CD34_CIRCULANTES_VALEUR)
+db_clinique[, CENTRE:=NULL]
+db_clinique[, NMP_FINAL:=NULL]
+db_clinique$PATIENT <- as.factor(db_clinique$PATIENT)
+db_clin_imp <-missForest(db_clinique)$ximp
+db_clin_imp$PATIENT <- as.character(db_clin_imp$PATIENT)
+
+train_clin <- subset(db_clin_imp, subset = is.element(db_clin_imp$PATIENT, train_diag$PATIENT))
+test_clin <- subset(db_clin_imp, subset = is.element(db_clin_imp$PATIENT, test_diag$PATIENT))
+
+# data block mutation
+# Combien genes and remove genes with small variation
 # Créer K/NRAS : 1 si KRAS OU NRAS muté, 0 sinon
 db_muta_vaf <- as.data.frame(db_muta_vaf)
 db_muta_vaf$KNRAS_VAF <- ifelse(db_muta_vaf$KRAS_VAF > 0, db_muta_vaf$KRAS_VAF,
   ifelse(db_muta_vaf$NRAS_VAF > 0, db_muta_vaf$NRAS_VAF, 0))
-#db_muta_vaf$KNRAS <- ifelse(db_muta_vaf$KRAS > 0 | db_muta_vaf$NRAS > 0, 1, 0)
 # Créer SPLICE : 1 si U2AF1 OU ZRSR2 muté, 0 sinon  
 db_muta_vaf$SPLICE_VAF <- ifelse(db_muta_vaf$U2AF1_VAF > 0, db_muta_vaf$U2AF1_VAF,
   ifelse(db_muta_vaf$ZRSR2_VAF > 0, db_muta_vaf$ZRSR2_VAF, 0))
-#db_muta_vaf$SPLICE_VAF <- ifelse(db_muta_vaf$U2AF1 > 0 | db_muta_vaf$ZRSR2 > 0, 1, 0)
-
-
 db_muta_vaf <- db_muta_vaf[, colnames(db_muta_vaf)[!(colnames(db_muta_vaf) %in% c("KRAS_VAF", "NRAS_VAF", "U2AF1_VAF", "ZRSR2_VAF"))]]
-db_muta_vaf <- db_muta_vaf[, colnames(db_muta_vaf)[apply(db_muta_vaf, 2, var)!=0]]
-thresh_nonzero <- dim(db_muta_vaf)[1] - 5
+
+thresh_nonzero <- dim(db_muta_vaf)[1] - 6
 var_nearzero <- rownames(nearZeroVar(db_muta_vaf,thresh_nonzero)$Metrics) # only one mutation among all patients
 db_muta_vaf <- db_muta_vaf[, colnames(db_muta_vaf)[!is.element(colnames(db_muta_vaf), var_nearzero)]]
 
-X <- db_muta_vaf
-result.plsda.muta <- plsda(X,Y, ncomp = 3)
-perf.plsda.muta <- perf(result.plsda.muta, validation = 'Mfold', folds = 3, 
-                  progressBar = TRUE,  # Set to TRUE to track progress
-                  nrepeat = 10)         # We suggest nrepeat = 50
-#> names(perf.plsda.muta)
-# [1] "error.rate"           "error.rate.sd"        "error.rate.all"      
-# [4] "error.rate.class"     "error.rate.class.all" "predict"             
-# [7] "class"                "choice.ncomp"         "call" 
-                  
-pdf(file = paste0("graphs/", Var_Y, "/plsda_", Var_Y, "/NGS/plsda_perf.pdf"))
-	plot(perf.plsda.muta, sd = TRUE, legend.position = 'horizontal')
-dev.off()
+train_muta <- subset(db_muta_vaf, subset = is.element(db_muta_vaf$PATIENT, train_diag$PATIENT))
+test_muta <- subset(db_muta_vaf, subset = is.element(db_muta_vaf$PATIENT, test_diag$PATIENT))
 
-result.plsda.muta <- plsda(X,Y, ncomp = 2)
-perf.plsda.muta <- perf(result.plsda.muta, validation = 'Mfold', folds = 3, 
-                  progressBar = TRUE,  # Set to TRUE to track progress
-                  nrepeat = 10)         # We suggest nrepeat = 50
-pdf(file = paste0("graphs/", Var_Y, "/plsda_", Var_Y, "/NGS/plsda_muta_Indiv_comp12_noxylim.pdf"))
-	plotIndiv(result.plsda.muta, group = Y, ind.names = TRUE,
-		legend = TRUE,
-		title = 'PLS, comp 1 - 2'
-	) # plot the samples
-dev.off()
-
-var_name_short <- substr(colnames(X), 1, nchar(colnames(X))-4)
-pdf(file = paste0("graphs/", Var_Y, "/plsda_", Var_Y, "/NGS/plsda_muta_Var_comp12.pdf"))
-	plotVar(result.plsda.muta, comp = c(1,2),
-		var.names = list(var_name_short), cex = 3
-	)
-dev.off()
-pdf(file = paste0("graphs/", Var_Y, "/plsda_", Var_Y, "/NGS/plsda_muta_loadings_comp1.pdf"))
-	plotLoadings(result.plsda.muta, method = 'mean', contrib = 'max',
-	name.var = var_name_short, comp = 1)
-dev.off()
-pdf(file = paste0("graphs/", Var_Y, "/plsda_", Var_Y, "/NGS/plsda_muta_loadings_comp2.pdf"))
-	plotLoadings(result.plsda.muta, method = 'mean', contrib = 'max',
-	name.var = var_name_short, comp = 2)
-dev.off()
-
-############ splsda ############
-test.keepX <- c(1:dim(db_muta_vaf)[2])
-test.keepX
-tune_splsda_bs <- tune.splsda(X, Y, ncomp = 2, validation = 'Mfold', 
-                                 folds = 5, dist = 'centroids.dist', 
-                                 test.keepX = test.keepX, nrepeat = 10)
-                                 
-head(tune_splsda_bs$error.rate)            
-pdf(file = paste0("graphs/", Var_Y, "/splsda_", Var_Y, "/NGS/splsda_tune.pdf"))
-	plot(tune_splsda_bs, sd = TRUE)
-dev.off()   
-
-select_keepX <- tune_splsda_bs$choice.keepX
-splsda_bs <- splsda(X, Y, ncomp = 2, keepX = select_keepX)
-perf_splsda_bs <- perf(splsda_bs, folds = 5, validation = "Mfold", 
-                  dist = "centroids.dist", progressBar = FALSE, nrepeat = 10)
-                  
-pdf(file = paste0("graphs/", Var_Y, "/splsda_", Var_Y, "/NGS/plsda_muta_Indiv_comp12_noxylim.pdf"))
-	plotIndiv(splsda_bs, group = Y, ind.names = TRUE,
-		legend = TRUE,
-		title = 'PLS, comp 1 - 2'
-	) # plot the samples
-dev.off()
-
-var_name_short <- substr(colnames(X), 1, nchar(colnames(X))-4)
-pdf(file = paste0("graphs/", Var_Y, "/splsda_", Var_Y, "/NGS//plsda_muta_Var_comp12.pdf"))
-	plotVar(splsda_bs, comp = c(1,2),
-		var.names = list(var_name_short), cex = 3
-	)
-dev.off()
-pdf(file = paste0("graphs/", Var_Y, "/splsda_", Var_Y, "/NGS/plsda_muta_loadings_comp1.pdf"))
-	plotLoadings(splsda_bs, method = 'mean', contrib = 'max',
-	name.var = var_name_short, comp = 1)
-dev.off()
-pdf(file = paste0("graphs/", Var_Y, "/splsda_", Var_Y, "/NGS/plsda_muta_loadings_comp2.pdf"))
-	plotLoadings(splsda_bs, method = 'mean', contrib = 'max',
-	name.var = var_name_short, comp = 2)
-dev.off()
-
-pdf(file = paste0("graphs/", Var_Y, "/splsda_", Var_Y, "/NGS/plsda_muta_variable_stability.pdf"),width = 12, height = 6)
-par(mfrow=c(1,2))
-# For component 1
-stable.comp1 <- perf_splsda_bs$features$stable$comp1
-names(stable.comp1) <- substr(names(stable.comp1), 1, nchar(names(stable.comp1))-4)
-barplot(stable.comp1, xlab = '', 
-        ylab = 'Stability frequency',
-        main = 'Feature stability for comp = 1',
-        las = 2,
-        )
-
-# For component 2
-stable.comp2 <- perf_splsda_bs$features$stable$comp2
-names(stable.comp2) <- substr(names(stable.comp2), 1, nchar(names(stable.comp2))-4)
-barplot(stable.comp2, xlab = '', 
-        ylab = 'Stability frequency',
-        main = 'Feature stability for comp = 2',
-        las = 2)
-par(mfrow=c(1,1))
-dev.off()
-
-X_scaled <- apply(as.matrix(X), 2, function(x){(x - mean(x))/sd(x)})
-X_proj <- as.matrix(X_scaled) %*% t(t(splsda_bs$loadings$X[, "comp1"]))
-############################
-# sPLS for clinical data
-############################
-db_clinique <- db_clinique[PATIENT %in% db_diag$PATIENT]
-db_clinique[, PATIENT:=NULL]
-db_clinique[, CENTRE:=NULL]
-db_clinique[, NMP_FINAL:=NULL]
-X <- db_clinique
-result.plsda.muta <- plsda(X,Y, ncomp = 3)
-set.seed(30) # For reproducibility 
-perf.plsda.muta <- perf(result.plsda.muta, validation = 'Mfold', folds = 3, 
-                  progressBar = TRUE,  # Set to TRUE to track progress
-                  nrepeat = 10)         # We suggest nrepeat = 50
-pdf(file = paste0("graphs/", Var_Y, "/plsda_", Var_Y, "/CLINIC/plsda_perf.pdf"))
-	plot(perf.plsda.muta, sd = TRUE, legend.position = 'horizontal')
-dev.off()
-
-result.plsda.muta <- plsda(X,Y, ncomp = 2)
-pdf(file = paste0("graphs/", Var_Y, "/plsda_", Var_Y, "/CLINIC/plsda_muta_Indiv_comp12_noxylim.pdf"))
-	plotIndiv(result.plsda.muta, group = Y, ind.names = TRUE,
-		legend = TRUE,
-		title = 'PLS, comp 1 - 2'
-	) # plot the samples
-dev.off()
-
-pdf(file = paste0("graphs/", Var_Y, "/plsda_", Var_Y, "/CLINIC/plsda_muta_Var_comp12.pdf"))
-	plotVar(result.plsda.muta, comp = c(1,2),
-		cex = 3
-	)
-dev.off()
-pdf(file = paste0("graphs/", Var_Y, "/plsda_", Var_Y, "/CLINIC/plsda_muta_loadings_comp1.pdf"))
-	plotLoadings(result.plsda.muta, method = 'mean', contrib = 'max',
-	comp = 1)
-dev.off()
-pdf(file = paste0("graphs/", Var_Y, "/plsda_", Var_Y, "/CLINIC/plsda_muta_loadings_comp2.pdf"))
-	plotLoadings(result.plsda.muta, method = 'mean', contrib = 'max',
-	comp = 2)
-dev.off()
-
-############ splsda ############
-test.keepX <- c(1:15)
-test.keepX
-tune_splsda_bs <- tune.splsda(X, Y, ncomp = 2, validation = 'Mfold', 
-                                 folds = 5, dist = 'centroids.dist', 
-                                 test.keepX = test.keepX, nrepeat = 10)
-                                 
-head(tune_splsda_bs$error.rate)            
-pdf(file = paste0("graphs/", Var_Y, "/splsda_", Var_Y, "/CLINIC/splsda_tune.pdf"))
-	plot(tune_splsda_bs, sd = TRUE)
-dev.off()   
-
-select_keepX <- tune_splsda_bs$choice.keepX
-splsda_bs <- splsda(X, Y, ncomp = 2, keepX = select_keepX)
-perf_splsda_bs <- perf(splsda_bs, folds = 5, validation = "Mfold", 
-                  dist = "centroids.dist", progressBar = FALSE, nrepeat = 10)
-
-pdf(file = paste0("graphs/", Var_Y, "/splsda_", Var_Y, "/CLINIC/splsda_perf.pdf"))
-	plot(perf_splsda_bs, sd = TRUE, legend.position = 'horizontal')
-dev.off()          
-pdf(file = paste0("graphs/", Var_Y, "/splsda_", Var_Y, "/CLINIC/plsda_muta_Indiv_comp12_noxylim.pdf"))
-	plotIndiv(splsda_bs, group = Y, ind.names = TRUE,
-		legend = TRUE,
-		title = 'PLS, comp 1 - 2'
-	) # plot the samples
-dev.off()
-
-pdf(file = paste0("graphs/", Var_Y, "/splsda_", Var_Y, "/CLINIC/plsda_muta_Var_comp12.pdf"))
-	plotVar(splsda_bs, comp = c(1,2), cex = 3
-	)
-dev.off()
-pdf(file = paste0("graphs/", Var_Y, "/splsda_", Var_Y, "/CLINIC/plsda_muta_loadings_comp1.pdf"))
-	plotLoadings(splsda_bs, method = 'mean', contrib = 'max', comp = 1)
-dev.off()
-pdf(file = paste0("graphs/", Var_Y, "/splsda_", Var_Y, "/CLINIC/plsda_muta_loadings_comp2.pdf"))
-	plotLoadings(splsda_bs, method = 'mean', contrib = 'max', comp = 2)
-dev.off()
-pdf(file = paste0("graphs/", Var_Y, "/splsda_", Var_Y, "/CLINIC/plsda_muta_variable_stability.pdf"), width = 12, height = 6)
-par(mfrow=c(1,2))
-# For component 1
-stable.comp1 <- perf_splsda_bs$features$stable$comp1
-barplot(stable.comp1, xlab = '', 
-        ylab = 'Stability frequency',
-        main = 'Feature stability for comp = 1',
-        las = 2,
-        cex.names = 0.65)
-
-# For component 2
-stable.comp2 <- perf_splsda_bs$features$stable$comp2
-barplot(stable.comp2, xlab = '', 
-        ylab = 'Stability frequency',
-        main = 'Feature stability for comp = 2',
-        las = 2,
-        cex.names = 0.65)
-par(mfrow=c(1,1))
-dev.off()
-############################
-# sPLS for cytokine data
-############################
-db_prot <- db_prot[PATIENT %in% db_diag$PATIENT]
-db_diag <- db_diag[PATIENT %in% db_prot$PATIENT]
-db_prot[, PATIENT:=NULL]
-X <- db_prot
-if (Var_Y == "BOM") {
-	# Using BM RELECTURE as Y variable
-	Y <- as.factor(db_diag$RELECTURE_BOM_cat)
-}else if(Var_Y == "FINAL"){
-	# Using Final diagnose of the adjudication commitee as Y variable
-	Y <- as.factor(db_diag$NMP_FINAL)
-}else if(Var_Y == "FIBROSE"){
-	# Using niveau de fibrose(fibrosis level) as Y variable
-	Y <- as.factor(db_diag$FIBROSE_POUR_DIABLO)
-}
-
-result.plsda.muta <- plsda(X,Y, ncomp = 3)
-set.seed(30) # For reproducibility 
-perf.plsda.muta <- perf(result.plsda.muta, validation = 'Mfold', folds = 3, 
-                  progressBar = TRUE,  # Set to TRUE to track progress
-                  nrepeat = 10)         # We suggest nrepeat = 50
-pdf(file = paste0("graphs/", Var_Y, "/plsda_", Var_Y, "/PROT/plsda_perf.pdf"))
-	plot(perf.plsda.muta, sd = TRUE, legend.position = 'horizontal')
-dev.off()
-
-result.plsda.muta <- plsda(X,Y, ncomp = 2)
-pdf(file = paste0("graphs/", Var_Y, "/plsda_", Var_Y, "/PROT/plsda_muta_Indiv_comp12_noxylim.pdf"))
-	plotIndiv(result.plsda.muta, group = Y, ind.names = TRUE,
-		legend = TRUE,
-		title = 'PLS, comp 1 - 2'
-	) # plot the samples
-dev.off()
-
-pdf(file = paste0("graphs/", Var_Y, "/plsda_", Var_Y, "/PROT/plsda_muta_Var_comp12.pdf"))
-	plotVar(result.plsda.muta, comp = c(1,2),
-		cex = 3
-	)
-dev.off()
-
-pdf(file = paste0("graphs/", Var_Y, "/plsda_", Var_Y, "/PROT/plsda_muta_loadings_comp1.pdf"))
-	plotLoadings(result.plsda.muta, method = 'mean', contrib = 'max',
-	comp = 1)
-dev.off()
-pdf(file = paste0("graphs/", Var_Y, "/plsda_", Var_Y, "/PROT/plsda_muta_loadings_comp2.pdf"))
-	plotLoadings(result.plsda.muta, method = 'mean', contrib = 'max',
-	comp = 2)
-dev.off()
-
-############ splsda ############
-test.keepX <- c(1:20)
-test.keepX
-
-tune_splsda_bs <- tune.splsda(X, Y, ncomp = 2, validation = 'Mfold', 
-                                 folds = 5, 
-                                 test.keepX = test.keepX, nrepeat = 50)
-                                 
-head(tune_splsda_bs$error.rate)            
-pdf(file = paste0("graphs/", Var_Y, "/splsda_", Var_Y, "/PROT/splsda_tune.pdf"))
-	plot(tune_splsda_bs, sd = TRUE)
-dev.off()   
-
-select_keepX <- tune_splsda_bs$choice.keepX
-splsda_bs <- splsda(X, Y, ncomp = 2, keepX = select_keepX)
-perf_splsda_bs <- perf(splsda_bs, folds = 5, validation = "Mfold", 
-                  progressBar = FALSE, nrepeat = 10)
-
-pdf(file = paste0("graphs/", Var_Y, "/splsda_", Var_Y, "/PROT/splsda_perf.pdf"))
-	plot(perf_splsda_bs, sd = TRUE, legend.position = 'horizontal')
-dev.off()          
-pdf(file = paste0("graphs/", Var_Y, "/splsda_", Var_Y, "/PROT/splsda_muta_Indiv_comp12_noxylim.pdf"))
-	plotIndiv(splsda_bs, group = Y, ind.names = TRUE,
-		legend = TRUE,
-		title = 'PLS, comp 1 - 2'
-	) # plot the samples
-dev.off()
-
-pdf(file = paste0("graphs/", Var_Y, "/splsda_", Var_Y, "/PROT/splsda_muta_Var_comp12.pdf"))
-	plotVar(splsda_bs, comp = c(1,2), cex = 3
-	)
-dev.off()
-pdf(file = paste0("graphs/", Var_Y, "/splsda_", Var_Y, "/PROT/splsda_muta_loadings_comp1.pdf"))
-	plotLoadings(splsda_bs, method = 'mean', contrib = 'max', comp = 1)
-dev.off()
-pdf(file = paste0("graphs/", Var_Y, "/splsda_", Var_Y, "/PROT/splsda_muta_loadings_comp2.pdf"))
-	plotLoadings(splsda_bs, method = 'mean', contrib = 'max', comp = 2)
-dev.off()
-pdf(file = paste0("graphs/", Var_Y, "/splsda_", Var_Y, "/PROT/splsda_muta_variable_stability.pdf"), width = 12, height = 6)
-par(mfrow=c(1,2))
-# For component 1
-stable.comp1 <- perf_splsda_bs$features$stable$comp1
-barplot(stable.comp1, xlab = '', 
-        ylab = 'Stability frequency',
-        main = 'Feature stability for comp = 1',
-        las = 2,
-        cex.names = 0.65)
-
-# For component 2
-stable.comp2 <- perf_splsda_bs$features$stable$comp2
-barplot(stable.comp2, xlab = '', 
-        ylab = 'Stability frequency',
-        main = 'Feature stability for comp = 2',
-        las = 2,
-        cex.names = 0.65)
-par(mfrow=c(1,1))
-dev.off()
-
-############## Modular sPLS FINAL###############
-G1 <- c("CCL24", "CCL4")
-G2 <- c("IL.4", "CXCL1", "VEGF.A", "CXCL4.PF4", "EGF")
-G3 <-c("IL.1RA", "S100A9", "Osteoprotegerin", "CD25", "Osteopontin",
-	"YKL.40", "CXCL10", "IL1b", "S100A8_A9", "FGF.23", "TIMP.1")    
-X_scaled <- apply(X, 2, function(x) {(x - mean(x))/sd(x)})
-
-Var_G1 <- X_scaled[, G1]
-Var_G2 <- X_scaled[, G2]
-Var_G3 <- X_scaled[, G3]
-X_grouped <- data.frame(matrix(nrow = dim(X_scaled)[1], ncol = 3))
-colnames(X_grouped) <- c("Var_G1", "Var_G2", "Var_G3")
-X_grouped[,"Var_G1"] <- apply(Var_G1, 1, mean)
-X_grouped[,"Var_G2"] <- apply(Var_G2, 1, mean)
-X_grouped[,"Var_G3"] <- apply(Var_G3, 1, mean)
-result_plsda_prot_grouped <- plsda(X_grouped, Y, ncomp = 3)
-perf_plsda_prot_grouped <- perf(result_plsda_prot_grouped, validation = 'Mfold', folds = 3, 
-                  progressBar = TRUE,  # Set to TRUE to track progress
-                  nrepeat = 10)         # We suggest nrepeat = 50
-pdf(file = paste0("graphs/", Var_Y, "/plsda_", Var_Y, "/PROT/gplsda_muta_Indiv_comp12_noxylim.pdf"))
-	plotIndiv(result_plsda_prot_grouped, group = Y, ind.names = TRUE,
-		legend = TRUE,
-		title = 'PLS, comp 1 - 2'
-	) # plot the samples
-dev.off()
-
-pdf(file = paste0("graphs/", Var_Y, "/plsda_", Var_Y, "/PROT/gplsda_muta_Var_comp12.pdf"))
-	plotVar(result_plsda_prot_grouped, comp = c(1,2),
-		cex = 3
-	)
-dev.off()
-
-pdf(file = paste0("graphs/", Var_Y, "/plsda_", Var_Y, "/PROT/gplsda_muta_loadings_comp1.pdf"))
-	plotLoadings(result_plsda_prot_grouped, method = 'mean', contrib = 'max',
-	comp = 1)
-dev.off()
-pdf(file = paste0("graphs/", Var_Y, "/plsda_", Var_Y, "/PROT/gplsda_muta_loadings_comp2.pdf"))
-	plotLoadings(result_plsda_prot_grouped, method = 'mean', contrib = 'max',
-	comp = 2)
-dev.off()
-
-
-############## Modular sPLS BOM ###############
+# data block protein
 G1 <- c("TIMP.1", "IL1b", "CCL4", "IL.1RA", "CXCL10")
 G2 <- c("CXCL1", "VEGF.A", "CXCL4.PF4", "EGF", "IL.8", "Dkk.1", "CCL24")
 G3 <-c("S100A9", "Osteoprotegerin", "CD25", "Osteopontin",
 	"YKL.40", "S100A8_A9", "FGF.23", "IL.4")
-G4 <- c("CCL24")    
-db_prot_scaled <- apply(db_prot, 2, function(x) {(x - mean(x))/sd(x)})
+db_prot_scaled <- apply(subset(db_prot, select = -PATIENT), 2, function(x) {(x - mean(x))/sd(x)})
 
 Var_G1 <- db_prot_scaled[, G1]
 Var_G2 <- db_prot_scaled[, G2]
 Var_G3 <- db_prot_scaled[, G3]
-Var_G4 <- db_prot_scaled[, G4]
-db_prot_grouped <- data.frame(matrix(nrow = dim(db_prot_scaled)[1], ncol = 4))
-colnames(db_prot_grouped) <- c("Var_G1", "Var_G2", "Var_G3", "Var_G4")
-db_prot_grouped[,"Var_G1"] <- apply(Var_G1, 1, mean)
-db_prot_grouped[,"Var_G2"] <- apply(Var_G2, 1, mean)
-db_prot_grouped[,"Var_G3"] <- apply(Var_G3, 1, mean)
-db_prot_grouped[,"Var_G4"] <- Var_G4
+db_prot$PROT_G1 <-svd_score(Var_G1)
+db_prot$PROT_G2 <-svd_score(Var_G2)
+db_prot$PROT_G3 <-svd_score(Var_G3)
 
+train_prot <- subset(db_prot, subset = is.element(db_prot$PATIENT, train_diag$PATIENT))
+test_prot <- subset(db_prot, subset = is.element(db_prot$PATIENT, test_diag$PATIENT))
 
-result_plsda_prot_grouped <- plsda(db_prot_grouped, Y, ncomp = 3)
-perf_plsda_prot_grouped <- perf(result_plsda_prot_grouped, validation = 'Mfold', folds = 3, 
+# merge to train and test dataset
+data_train <- merge(merge(merge(
+	train_diag, 
+	train_clin, by = "PATIENT"), 
+	train_muta, by = "PATIENT"), 
+	train_prot, by = "PATIENT")
+data_test <- as.data.frame(merge(merge(merge(
+	test_diag, 
+	test_clin, by = "PATIENT"), 
+	test_muta, by = "PATIENT"), 
+	test_prot, by = "PATIENT"))
+############################
+# sPLS for clinical data
+############################
+
+# Var_clin <- c("SEXE","AGE_DIAG", "NFS_HB_VAL", "NFS_PLAQUETTES_VAL", "NFS_GB_VAL", "NFS_PNN_VAL", 
+# 	"NFS_PNE_VAL", "NFS_PNB_VAL", "NFS_LYMPHOCYTES_VAL", "NFS_MONOCYTES_VAL", "NFS_MYELEMIE_VAL", 
+# 	"LDH", "MESURE_RATE", "MEDIANE_ELASTO")
+Var_clin <- c("MESURE_RATE", "NFS_HB_VAL", "NFS_MYELEMIE_VAL", "NFS_PLAQUETTES_VAL")
+
+X <- data_train[, Var_clin]
+Y <- as.factor(ifelse(data_train[,"NMP_FINAL"]=="MFP", 1, 0))
+tune_plsda1 <- tune.plsda(X, Y, ncomp = 3, folds = 10, nrepeat = 10, auc = TRUE)
+mod_splsda1 <- plsda(X,Y, ncomp = 1)
+perf_splsda1 <- perf(mod_splsda1, validation = 'Mfold', folds = 3, 
                   progressBar = TRUE,  # Set to TRUE to track progress
-                  nrepeat = 10)         # We suggest nrepeat = 50
-pdf(file = paste0("graphs/", Var_Y, "/plsda_", Var_Y, "/PROT/gplsda_muta_Indiv_comp12_noxylim.pdf"))
-	plotIndiv(result_plsda_prot_grouped, group = Y, ind.names = TRUE,
-		legend = TRUE,
-		title = 'PLS, comp 1 - 2'
-	) # plot the samples
-dev.off()
+                  nrepeat = 10,
+                  auc = TRUE)         # We suggest nrepeat = 50
+                  
+X_test <- as.data.frame(data_test)[, Var_clin]
+Y_test <- as.factor(ifelse(data_test[,"NMP_FINAL"]=="MFP", 1, 0))
 
-pdf(file = paste0("graphs/", Var_Y, "/plsda_", Var_Y, "/PROT/gplsda_muta_Var_comp12.pdf"))
-	plotVar(result_plsda_prot_grouped, comp = c(1,2),
-		cex = 3
-	)
-dev.off()
+pred_splsda1 <- predict(mod_splsda1, X_test, dist = "mahalanobis.dist")
+auroc(mod_splsda1, newdata = X_test, outcome.test = Y_test, plot = FALSE)
+pred_ROCR <- prediction(predictions = pred_splsda1$predict[,2,1], labels = Y_test)
+auc_ROCR <- performance(pred_ROCR, measure = "auc")@y.values[[1]]
+conf_mat1 <- get.confusion_matrix(truth = Y_test, predicted = pred_splsda1$MajorityVote$mahalanobis.dist)
+(conf_mat1[1,2] + conf_mat1[2,1])/sum(conf_mat1)
+get.BER(conf_mat1)
+############################
+# Add NGS data
+############################
+# Var_muta <- c("JAK2_DRIVER", "CALR_DRIVER", "MPL_DRIVER", "TET2_VAF", "ASXL1_VAF",
+# 	"DNMT3A_VAF", "SRSF2_VAF", "KNRAS_VAF")
 
-pdf(file = paste0("graphs/", Var_Y, "/plsda_", Var_Y, "/PROT/gplsda_muta_loadings_comp1.pdf"))
-	plotLoadings(result_plsda_prot_grouped, method = 'mean', contrib = 'max',
-	comp = 1)
-dev.off()
-pdf(file = paste0("graphs/", Var_Y, "/plsda_", Var_Y, "/PROT/gplsda_muta_loadings_comp2.pdf"))
-	plotLoadings(result_plsda_prot_grouped, method = 'mean', contrib = 'max',
-	comp = 2)
-dev.off()
+Var_muta <- c("ASXL1_VAF", "JAK2_DRIVER", "CALR_DRIVER", "MPL_DRIVER", "SRSF2_VAF")
+
+X <- list(clin = data_train[, Var_clin],
+	muta = data_train[, Var_muta])
+
+test.keepX <- list(clin = seq(1, dim(X[[1]])[2], 1),
+                   muta = seq(1, dim(X[[2]])[2], 1))
+                   
+design <- matrix(1, ncol = length(X), nrow = length(X), 
+                dimnames = list(names(X), names(X)))
+diag(design) <- 0
+
+# start.time <- Sys.time()
+# tune_diablo_bs_maha <- tune.block.splsda(X, Y, ncomp = 2,
+# 	test.keepX = test.keepX, design = design,
+# 	validation = 'Mfold', folds = 10, nrepeat = 1,
+# 	dist = c("mahalanobis.dist"),
+# 	progressBar = TRUE)
+# end.time <- Sys.time()
+
+start.time <- Sys.time()
+tune_diablo_bs <- tune.block.splsda(X, Y, ncomp = 3,
+	test.keepX = test.keepX, design = design,
+	validation = 'Mfold', folds = 10, nrepeat = 10,
+	dist = c("mahalanobis.dist"),
+	BPPARAM = SnowParam(workers = 10),
+	progressBar = TRUE)
+end.time <- Sys.time()
+print(paste0("Excecution time: ", end.time - start.time))
+
+list.keepX <- tune_diablo_bs$choice.keepX
+# ncomp_keep = tune_diablo_bs$choice.ncomp$ncomp
+ncomp_keep = 2
+list.keepX <- lapply(list.keepX, function(x) {x[1:ncomp_keep]})
+mod_diablo2 <- block.splsda(X, Y, ncomp = ncomp_keep, 
+                            keepX = list.keepX, design = design)
+
+perf_diablo2 <- perf(mod_diablo2, validation = 'Mfold', folds = 10,
+	nrepeat = 5, dist = 'mahalanobis.dist', auc = TRUE)
+perf_diablo2$auc
+perf_diablo2$WeightedVote.error.rate
+X_test2 <- list(clin = data_test[, Var_clin],
+	muta = data_test[, Var_muta])
+pred_diablo2 <- predict(mod_diablo2, X_test2, dist = "mahalanobis.dist")
+auroc(mod_diablo2, newdata = X_test2, outcome.test = Y_test, plot = FALSE)
+
+
+conf_mat2 <- get.confusion_matrix(truth = Y_test, predicted = pred_diablo2$WeightedVote$mahalanobis.dist[,"comp2"])
+(conf_mat2[1,2] + conf_mat2[2,1])/sum(conf_mat2)
+get.BER(conf_mat2)
+
+############################
+# Add protein data
+############################
+# Var_prot <- c("IL.1RA", "S100A9", "Osteoprotegerin", "CCL4", "CD25", "CXCL1", "Dkk.1", 
+# 	"Osteopontin", "VEGF.A", "CCL24", "YKL.40", "CXCL10", "EGF", "IL.4", "IL.8", "IL1b", 
+# 	"S100A8_A9", "FGF.23", "CXCL4.PF4", "TIMP.1")
+Var_prot <- c("PROT_G1", "PROT_G2", "PROT_G3")
+X3 <- list(clin = data_train[, Var_clin],
+	muta = data_train[, Var_muta],
+	prot = data_train[, Var_prot])
+test.keepX <- list(clin = seq(1, dim(X3[[1]])[2], 1),
+                   muta = seq(1, dim(X3[[2]])[2], 1),
+                   prot = seq(1, dim(X3[[3]])[2], 1))
+                   
+design <- matrix(1, ncol = length(X3), nrow = length(X3), 
+                dimnames = list(names(X3), names(X3)))
+diag(design) <- 0
+
+start.time <- Sys.time()
+tune_diablo3 <- tune.block.splsda(X3, Y, ncomp = 3,
+	test.keepX = test.keepX, design = design,
+	validation = 'Mfold', folds = 10, nrepeat = 10,
+	dist = c("mahalanobis.dist"),
+	BPPARAM = SnowParam(workers = 10),
+	progressBar = TRUE)
+end.time <- Sys.time()
+print(paste0("Excecution time: ", end.time - start.time))
+
+list.keepX <- tune_diablo3$choice.keepX
+# ncomp_keep = tune_diablo3$choice.ncomp$ncomp
+ncomp_keep = 2
+list.keepX <- lapply(list.keepX, function(x) {x[1:ncomp_keep]})
+mod_diablo3 <- block.splsda(X3, Y, ncomp = ncomp_keep, 
+                            keepX = list.keepX, design = design)
+
+perf_diablo3 <- perf(mod_diablo3, validation = 'Mfold', folds = 10,
+	nrepeat = 5, dist = 'mahalanobis.dist', auc = TRUE)
+perf_diablo3$auc
+perf_diablo3$WeightedVote.error.rate
+conf_mat3 <- get.confusion_matrix(truth = Y, predicted = perf_diablo3$class[, "comp2"])
+
+X_test3 <- list(clin = data_test[, Var_clin],
+	muta = data_test[, Var_muta],
+	prot = data_test[, Var_prot])
+pred_diablo3 <- predict(mod_diablo3, X_test3, dist = "mahalanobis.dist")
+auroc(mod_diablo3, newdata = X_test3, outcome.test = Y_test, plot = FALSE)
+conf_mat3 <- get.confusion_matrix(truth = Y_test, predicted = pred_diablo3$WeightedVote$mahalanobis.dist[, "comp2"])
+(conf_mat3[1,2] + conf_mat3[2,1])/sum(conf_mat3)
+get.BER(conf_mat3)
+
+
+########### LASSO #############
+Var_clin <- c("MESURE_RATE", "NFS_HB_VAL", "NFS_MYELEMIE_VAL", "NFS_PLAQUETTES_VAL")
+Var_muta <- c("ASXL1_VAF", "JAK2_DRIVER", "CALR_DRIVER", "MPL_DRIVER", "SRSF2_VAF")
+# Var_prot <- c("IL.1RA", "S100A9", "Osteoprotegerin", "CCL4", "CD25", "CXCL1", "Dkk.1", 
+# 	"Osteopontin", "VEGF.A", "CCL24", "YKL.40", "CXCL10", "EGF", "IL.4", "IL.8", "IL1b", 
+# 	"S100A8_A9", "FGF.23", "CXCL4.PF4", "TIMP.1")
+Var_prot <- c("PROT_G1", "PROT_G2", "PROT_G3")
+
+
+Y <- as.factor(ifelse(data_train[,"NMP_FINAL"]=="MFP", 1, 0))
+Y_test <- as.factor(ifelse(data_test[,"NMP_FINAL"]=="MFP", 1, 0))
+
+# X <- data_train[, Var_clin]
+# X_test <- data_test[, Var_clin]
+
+# X <- data_train[, c(Var_clin, Var_muta)]
+# X_test <- data_test[, c(Var_clin, Var_muta)]
+
+X <- data_train[, c(Var_clin, Var_muta, Var_prot)]
+X_test <- data_test[, c(Var_clin, Var_muta, Var_prot)]
+
+
+reg1 <- glmnet(X, Y, family = "binomial") 
+cv_reg1 <- cv.glmnet(as.matrix(X),Y, family = "binomial", type.measure = "class")
+
+# plot(cv_reg1) 
+coef(cv_reg1, s = "lambda.min")
+Y_final <- predict(cv_reg1, newx = as.matrix(X), s = "lambda.min", type = "class")
+table(Y,Y_final)
+
+conf_mat <- get.confusion_matrix(truth = Y, predicted = Y_final)
+round((conf_mat[1,2] + conf_mat[2,1])/sum(conf_mat), 4)
+round(get.BER(conf_mat),4)
+
+#pour AUC predict en numeric
+X <- as.matrix(X)
+Y_final_num <- predict(cv_reg1, newx = X, s = "lambda.min", type = "response")
+pred <- prediction(Y_final_num, Y)
+perf_roc <- performance(pred, "tpr", "fpr")
+perf_auc <- performance(pred, "auc")
+auc_value <- perf_auc@y.values[[1]]
+print(paste("AUC =", round(auc_value, 4)))
+
+
+Y_test_pred_class <- predict(cv_reg1, newx = as.matrix(X_test), s = "lambda.min", type = "class")
+conf_mat <- get.confusion_matrix(truth = Y_test, predicted = Y_test_pred_class)
+round((conf_mat[1,2] + conf_mat[2,1])/sum(conf_mat),4)
+round(get.BER(conf_mat),4)
+
+Y_test_pred <- predict(cv_reg1, newx = as.matrix(X_test), s = "lambda.min", type = "response")
+pred <- prediction(Y_test_pred, Y_test)
+perf_roc <- performance(pred, "tpr", "fpr")
+perf_auc <- performance(pred, "auc")
+auc_value <- perf_auc@y.values[[1]]
+print(paste("AUC =", round(auc_value, 4)))
+
+
+
+plot(perf_roc, col = "blue", lwd = 2, main = "ROC Curve - ROCR")
+# optimisation spécificité
+tpr <- perf_roc@y.values[[1]]
+fpr <- perf_roc@x.values[[1]]
+specificity <- 1 - fpr
+thresholds <- perf_roc@alpha.values[[1]]
+# Tableau Se / Sp
+roc_table <- data.frame(
+  Threshold = round(thresholds, 4),
+  Sensitivity = round(tpr, 4),
+  Specificity = round(specificity, 4)
+)

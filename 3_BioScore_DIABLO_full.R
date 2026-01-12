@@ -5,6 +5,15 @@ library(parallel)
 library(BiocParallel) # To enable MulticoreParam function
 library(xtable)
 
+svd_score <- function(df){
+	svd_decom <- svd(df)
+	svd_score <- df %*% svd_decom$v[,1]
+	mean_score <- apply(df, 1, mean)
+	if (cor(mean_score, svd_score)<0){
+		svd_score <- -svd_score
+	}
+	return(svd_score)
+}
 db_clinique <- as.data.table(
 		read.table("data/db_clinique.txt",
 		header = TRUE)
@@ -33,15 +42,14 @@ if (Var_Y == "BOM") {
 	Y <- as.factor(db_diag$RELECTURE_BOM_cat)
 }else if(Var_Y == "FINAL"){
 	# Using Final diagnose of the adjudication commitee as Y variable
+	# Remove patients classified as NE by BOM sample review
+	db_diag <- db_diag[db_diag$RELECTURE_BOM2 != "NE",]
 	db_diag <- db_diag[NMP_FINAL %in% c("MFP", "PreMF", "TE")]
-	Y <- as.factor(db_diag$NMP_FINAL)
 }else if(Var_Y == "FIBROSE"){
 	# Using niveau de fibrose(fibrosis level) as Y variable
 	db_diag <- db_diag[FIBROSE_POUR_DIABLO %in% c("0", "1", "2")]
 	Y <- as.factor(db_diag$FIBROSE_POUR_DIABLO)
 }
-
-
 
 PATIENT_id <- db_diag$PATIENT[is.element(db_diag$PATIENT, db_prot$PATIENT)]
 db_clin <- db_clinique[PATIENT %in% PATIENT_id]
@@ -62,7 +70,7 @@ db_clin_imp <-missForest(db_clin)
 db_muta_vaf <- as.data.frame(db_muta_vaf)
 db_prot <- as.data.frame(db_prot)
 
-
+# Group mutations that are the "same"
 # Créer K/NRAS : 1 si KRAS OU NRAS muté, 0 sinon
 db_muta_vaf$KNRAS_VAF <- ifelse(db_muta_vaf$KRAS_VAF > 0, db_muta_vaf$KRAS_VAF,
   ifelse(db_muta_vaf$NRAS_VAF > 0, db_muta_vaf$NRAS_VAF, 0))
@@ -72,8 +80,9 @@ db_muta_vaf$SPLICE_VAF <- ifelse(db_muta_vaf$U2AF1_VAF > 0, db_muta_vaf$U2AF1_VA
   ifelse(db_muta_vaf$ZRSR2_VAF > 0, db_muta_vaf$ZRSR2_VAF, 0))
 #db_muta_vaf$SPLICE_VAF <- ifelse(db_muta_vaf$U2AF1 > 0 | db_muta_vaf$ZRSR2 > 0, 1, 0)
 
-
 db_muta_vaf <- db_muta_vaf[, colnames(db_muta_vaf)[!(colnames(db_muta_vaf) %in% c("KRAS_VAF", "NRAS_VAF", "U2AF1_VAF", "ZRSR2_VAF"))]]
+
+# Remove mutations with low variance
 db_muta_vaf <- db_muta_vaf[, colnames(db_muta_vaf)[apply(db_muta_vaf, 2, var)!=0]]
 thresh_nonzero <- dim(db_muta_vaf)[1] - 3
 var_nearzero <- rownames(nearZeroVar(db_muta_vaf, thresh_nonzero)$Metrics) # only one mutation among all patients
@@ -92,39 +101,43 @@ db_muta_vaf <- db_muta_vaf[, colnames(db_muta_vaf)[!is.element(colnames(db_muta_
 # 
 
 ###### Manually select variables + group protein data into three ######
-db_clin_sel <- db_clin_imp$ximp[, c("MESURE_RATE", "NFS_HB_VAL", "NFS_MYELEMIE_VAL", "CD34_CIRCULANTES_VALEUR", "NFS_PLAQUETTES_VAL")]
-db_muta_sel <- db_muta_vaf[, c("ASXL1_VAF", "JAK2_DRIVER", "CALR_DRIVER", "MPL_DRIVER", "SRSF2_VAF")]
+# db_clin_sel <- db_clin_imp$ximp[, c("MESURE_RATE", "NFS_HB_VAL", "NFS_MYELEMIE_VAL", "CD34_CIRCULANTES_VALEUR", "NFS_PLAQUETTES_VAL")]
+# db_muta_sel <- db_muta_vaf[, c("ASXL1_VAF", "JAK2_DRIVER", "CALR_DRIVER", "MPL_DRIVER", "SRSF2_VAF")]
+# 
+# 
+# G1 <- c("TIMP.1", "IL1b", "CCL4", "IL.1RA", "CXCL10")
+# G2 <- c("CXCL1", "VEGF.A", "CXCL4.PF4", "EGF", "IL.8", "Dkk.1", "CCL24")
+# G3 <-c("S100A9", "Osteoprotegerin", "CD25", "Osteopontin",
+# 	"YKL.40", "S100A8_A9", "FGF.23", "IL.4")
+# db_prot_scaled <- apply(db_prot, 2, function(x) {(x - mean(x))/sd(x)})
+# 
+# Var_G1 <- db_prot_scaled[, G1]
+# Var_G2 <- db_prot_scaled[, G2]
+# Var_G3 <- db_prot_scaled[, G3]
+# 
+# db_prot_grouped <- data.frame(matrix(nrow = dim(db_prot_scaled)[1], ncol = 3))
+# colnames(db_prot_grouped) <- c("Var_G1", "Var_G2", "Var_G3")
+# 
+# db_prot_grouped[,"Var_G1"] <- svd_score(Var_G1)
+# db_prot_grouped[,"Var_G2"] <- svd_score(Var_G2)
+# db_prot_grouped[,"Var_G3"] <- svd_score(Var_G3)
+# 
+# 
+# X <- list(clin = db_clin_sel,
+# 	muta = db_muta_sel,
+# 	prot = db_prot_grouped)
+# rownames(db_diag) <- db_diag$PATIENT	
 
-G1 <- c("TIMP.1", "IL1b")
-G2 <- c("CXCL1", "VEGF.A", "CXCL4.PF4", "EGF")
-G3 <-c("IL.1RA", "S100A9", "Osteoprotegerin", "CD25", "Osteopontin",
-	"YKL.40", "CXCL10", "S100A8_A9", "FGF.23", "CCL4")    
-db_prot_scaled <- apply(db_prot, 2, function(x) {(x - mean(x))/sd(x)})
 
-Var_G1 <- db_prot_scaled[, G1]
-Var_G2 <- db_prot_scaled[, G2]
-Var_G3 <- db_prot_scaled[, G3]
-db_prot_grouped <- data.frame(matrix(nrow = dim(db_prot_scaled)[1], ncol = 3))
-colnames(db_prot_grouped) <- c("Var_G1", "Var_G2", "Var_G3")
-db_prot_grouped[,"Var_G1"] <- apply(Var_G1, 1, mean)
-db_prot_grouped[,"Var_G2"] <- apply(Var_G2, 1, mean)
-db_prot_grouped[,"Var_G3"] <- apply(Var_G3, 1, mean)
-
-X <- list(clin = db_clin_sel,
-	muta = db_muta_sel,
-	prot = db_prot_grouped)
-rownames(db_diag) <- db_diag$PATIENT	
-
-
-# ##### Variable selection by diablo ########
-# X <- list(clin = db_clin_imp$ximp,
-# 	muta = db_muta_vaf,
-# 	prot = db_prot)
-# rownames(db_diag) <- db_diag$PATIENT
+##### Variable selection by diablo ########
+X <- list(clin = db_clin_imp$ximp,
+	muta = db_muta_vaf,
+	prot = db_prot)
+rownames(db_diag) <- db_diag$PATIENT
 
 if (Var_Y == "BOM") {
 	# Using BM RELECTURE as Y variable
-	Y <- as.factor(db_diag$RELECTURE_BOM_cat)
+	Y <- as.factor(db_diag$RELECTURE_BOM2)
 }else if(Var_Y == "FINAL"){
 	# Using Final diagnose of the adjudication commitee as Y variable
 	Y <- as.factor(db_diag$NMP_FINAL)
@@ -153,7 +166,7 @@ diag(design) <- 0
 # end.time <- Sys.time()
 
 start.time <- Sys.time()
-tune_diablo_bs_maha <- tune.block.splsda(X, Y, ncomp = 2,
+tune_diablo_bs <- tune.block.splsda(X, Y, ncomp = 3,
 	test.keepX = test.keepX, design = design,
 	validation = 'Mfold', folds = 10, nrepeat = 10,
 	dist = c("mahalanobis.dist"),
@@ -161,84 +174,21 @@ tune_diablo_bs_maha <- tune.block.splsda(X, Y, ncomp = 2,
 	progressBar = TRUE)
 end.time <- Sys.time()
 print(paste0("Excecution time: ", end.time - start.time))
-saveRDS(tune_diablo_bs_maha, paste0("data/tune_diablo_design1_mahalanobis_", Var_Y, "_manuelv_groupprot.RDS"))
+# saveRDS(tune_diablo_bs_maha, paste0("data/tune_diablo_design1_mahalanobis_", Var_Y, "_withoutNE.RDS"))
 
-# tune_diablo_bs_centro <- tune.block.splsda(X, Y, ncomp = 2,
-# 	test.keepX = test.keepX, design = design,
-# 	validation = 'Mfold', folds = 10, nrepeat = 1,
-# 	dist = c("centroids.dist"),
-# 	BPPARAM = MulticoreParam(detectCores()-2),
-# 	progressBar = TRUE)
-# 	
-# saveRDS(tune_diablo_bs_centro, "data/tune_diablo_design1_centro.RDS")
-
-################ Centroid distance - design = 1 ##################
-# tune_diablo_bs <- readRDS("data/tune_diablo_design1_centro.RDS")
-# list.keepX <- tune_diablo_bs$choice.keepX
-# 
-# diablo_bs <- block.splsda(X, Y, ncomp = 2, 
-#                             keepX = list.keepX, design = design)
-# 
-# perf_diablo_bs <- perf(diablo_bs, validation = 'Mfold', folds = 10,
-# 	nrepeat = 5, dist = 'centroids.dist')
-# selectVar(diablo_bs, block = 'clin', comp = 1)
-# selectVar(diablo_bs, block = 'muta', comp = 1)
-# selectVar(diablo_bs, block = 'prot', comp = 1)
-# 
-# # Plot of the error rates based on weighted vote
-# pdf(file = "graphs/diablo_perf.pdf")
-# plot(perf_diablo_bs)
-# dev.off()
-# pdf(file = "graphs/diablo_diagnose_comp1.pdf")
-# 	plotDiablo(diablo_bs, ncomp = 1)
-# dev.off()
-# pdf(file = "graphs/diablo_diagnose_comp2.pdf")
-# 	plotDiablo(diablo_bs, ncomp = 2)
-# dev.off()
-# pdf(file = "graphs/diablo_Indiv.pdf")
-# plotIndiv(diablo_bs, ind.names = FALSE, legend = TRUE, 
-#           title = 'TCGA, DIABLO comp 1 - 2')
-# dev.off()
-# pdf(file = "graphs/diablo_Arrow.pdf")
-# plotArrow(diablo_bs, ind.names = FALSE, legend = TRUE, 
-#           title = 'TCGA, DIABLO comp 1 - 2')
-# dev.off()
-# pdf(file = "graphs/diablo_Var.pdf")
-# plotVar(diablo_bs, var.names = TRUE, style = 'graphics', legend = TRUE, 
-#         pch = c(16, 17, 15), cex = c(0.5,0.5,0.5), 
-#         col = c('darkorchid', 'brown1', 'lightgreen'),
-#         title = 'TCGA, DIABLO comp 1 - 2')
-# dev.off()
-# pdf(file = "graphs/diablo_variable_importance_comp1.pdf")
-# plotLoadings(diablo_bs, comp = 1, contrib = 'max', method = 'median')
-# dev.off()
-# pdf(file = "graphs/diablo_variable_importance_comp2.pdf")
-# plotLoadings(diablo_bs, comp = 2, contrib = 'max', method = 'median')
-# dev.off()
-# pdf(file = "graphs/diablo_auc_muta.pdf")
-# auc.diablo_bs <- auroc(diablo_bs, roc.block = "muta", roc.comp = 2,
-#                    print = FALSE)
-# dev.off()
-# pdf(file = "graphs/diablo_auc_prot.pdf")
-# auc.diablo_bs <- auroc(diablo_bs, roc.block = "prot", roc.comp = 2,
-#                    print = FALSE)
-# dev.off()
-# pdf(file = "graphs/diablo_auc_clin.pdf")
-# auc.diablo_bs <- auroc(diablo_bs, roc.block = "clin", roc.comp = 2,
-#                    print = FALSE)
-# dev.off() 
 ################ Mahalanobis distance - design = 1 ##################
-tune_diablo_bs <- readRDS(paste0("data/tune_diablo_design1_mahalanobis_", Var_Y, "_manuelv_groupprot.RDS"))
+# tune_diablo_bs <- readRDS(paste0("data/tune_diablo_design1_mahalanobis_", Var_Y, "_manuelv_groupprot.RDS"))
 list.keepX <- tune_diablo_bs$choice.keepX
-
-diablo_bs <- block.splsda(X, Y, ncomp = 2, 
+ncomp_keep = tune_diablo_bs$choice.ncomp$ncomp
+list.keepX <- lapply(list.keepX, function(x) {x[1:ncomp_keep]})
+diablo_bs <- block.splsda(X, Y, ncomp = tune_diablo_bs$choice.ncomp$ncomp, 
                             keepX = list.keepX, design = design)
 
 perf_diablo_bs <- perf(diablo_bs, validation = 'Mfold', folds = 10,
-	nrepeat = 5, dist = 'mahalanobis.dist')
+	nrepeat = 5, dist = 'mahalanobis.dist', auc = TRUE)
 
 WeightedVote_ER <- perf_diablo_bs$WeightedVote.error.rate$mahalanobis.dist
-print(xtable(WeightedVote_ER, digits = 4, type="latex"), file=paste0("data/WeightedVote_ER_design1_", Var_Y, ".tex"))
+print(xtable(WeightedVote_ER, digits = 4, type="latex"), file=paste0("data/WeightedVote_ER_design1_manuelv_groupprot_", Var_Y, ".tex"))
 
 pdf(file = paste0("graphs/", Var_Y, "/DIABLO_", Var_Y, "_design1/diablo_tune.pdf"))
 	plot(tune_diablo_bs, sd = TRUE)
@@ -254,6 +204,28 @@ dev.off()
 pdf(file = paste0("graphs/", Var_Y, "/DIABLO_", Var_Y, "_design1/diablo_diagnose_comp2.pdf"))
 	plotDiablo(diablo_bs, ncomp = 2)
 dev.off()
+
+couleurs_NMP2 <- c(
+  "MFP"    = "#E31A1C",  # Rouge
+  "PreMF" = "#1F78B4",  # Bleu
+  "TE"   = "#33A02C"   # Vert
+)
+pdf(file = paste0("graphs/", Var_Y, "/DIABLO_", Var_Y, "_design1/diablo_Indiv.pdf"))
+plotIndiv(
+  diablo_bs,
+  style = "ggplot2",
+  comp = c(1, 2),                 # Composantes à afficher
+  group = Y,                       # Facteur des groupes (tes classes biologiques)
+  col = couleurs_NMP2,    # Appliquer la palette personnalisée
+  legend = TRUE,                   # Afficher la légende
+  title = "",
+  ellipse = FALSE,                  # Ajouter des ellipses par groupe
+  cex = 2,                         # Taille des points
+  point.lwd = 0.3,
+  ind.names = FALSE
+)
+dev.off()
+
 pdf(file = paste0("graphs/", Var_Y, "/DIABLO_", Var_Y, "_design1/diablo_Indiv.pdf"))
 plotIndiv(diablo_bs, ind.names = FALSE, legend = TRUE, 
           title = 'TCGA, DIABLO comp 1 - 2')
@@ -262,6 +234,8 @@ pdf(file = paste0("graphs/", Var_Y, "/DIABLO_", Var_Y, "_design1/diablo_Arrow.pd
 plotArrow(diablo_bs, ind.names = FALSE, legend = TRUE, 
           title = 'TCGA, DIABLO comp 1 - 2')
 dev.off()
+
+
 pdf(file = paste0("graphs/", Var_Y, "/DIABLO_", Var_Y, "_design1/diablo_Var.pdf"))
 plotVar(diablo_bs, var.names = TRUE, style = 'graphics', legend = TRUE, 
         pch = c(16, 17, 15), cex = c(0.5,0.5,0.5), 
@@ -286,4 +260,39 @@ pdf(file = paste0("graphs/", Var_Y, "/DIABLO_", Var_Y, "_design1/diablo_auc_clin
 auc.diablo_bs <- auroc(diablo_bs, roc.block = "clin", roc.comp = 2,
                    print = FALSE)
 dev.off() 
+pdf(file = paste0("graphs/", Var_Y, "/DIABLO_", Var_Y, "_design1/heatmap_comp1.pdf"))
+	cimDiablo(diablo_bs, color.blocks = c('darkorchid', 'brown1', 'lightgreen'), 
+		comp = 1, margin=c(8,20), legend.position = "right")
+dev.off()
+pdf(file = paste0("graphs/", Var_Y, "/DIABLO_", Var_Y, "_design1/heatmap_comp2.pdf"))
+	cimDiablo(diablo_bs, color.blocks = c('darkorchid', 'brown1', 'lightgreen'), 
+		comp = 2, margin=c(8,20), legend.position = "right")
+dev.off()
 
+if(ncomp_keep == 3){
+	pdf(file = paste0("graphs/", Var_Y, "/DIABLO_", Var_Y, "_design1/diablo_Indiv_comp23.pdf"), width = 10, height = 8)
+		plotIndiv(diablo_bs, ind.names = FALSE, legend = TRUE, asp = 1, comp = c(2,3), 
+			  title = 'DIABLO comp 2 - 3')
+	dev.off()
+	
+	pdf(file = paste0("graphs/", Var_Y, "/DIABLO_", Var_Y, "_design1/diablo_arrow_comp23.pdf"),  width = 10, height = 8)
+		plotArrow(diablo_bs, ind.names = FALSE, legend = TRUE, asp = 1, comp = c(2,3),
+			  title = 'DIABLO comp 2 - 3')
+	dev.off()
+	
+	pdf(file = paste0("graphs/", Var_Y, "/DIABLO_", Var_Y, "_design1/diablo_var_comp23.pdf"))
+		plotVar(diablo_bs, var.names = TRUE, style = 'graphics', legend = TRUE, 
+			pch = c(16, 17, 15), cex = c(0.5,0.5,0.5), 
+			col = c('darkorchid', 'brown1', 'lightgreen'), comp = c(2,3),
+			title = 'DIABLO comp 1 - 2')
+	dev.off()
+	pdf(file = paste0("graphs/", Var_Y, "/DIABLO_", Var_Y, "_design1/diablo_variable_importance_comp3.pdf"))
+		plotLoadings(diablo_bs, comp = 3, contrib = 'max', method = 'mean', 
+          title = 'DIABLO comp 3')
+	dev.off()
+	
+	pdf(file = paste0("graphs/", Var_Y, "/DIABLO_", Var_Y, "_design1/heatmap_comp3.pdf"))
+		cimDiablo(diablo_bs, color.blocks = c('darkorchid', 'brown1', 'lightgreen'), 
+			comp = 3, margin=c(8,20), legend.position = "right")
+	dev.off()
+}

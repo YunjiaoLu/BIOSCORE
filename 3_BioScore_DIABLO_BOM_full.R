@@ -4,7 +4,15 @@ library(missForest)
 library(parallel)
 library(BiocParallel) # To enable MulticoreParam function
 library(xtable)
-
+svd_score <- function(df){
+	svd_decom <- svd(df)
+	svd_score <- df %*% svd_decom$v[,1]
+	mean_score <- apply(df, 1, mean)
+	if (cor(mean_score, svd_score)<0){
+		svd_score <- -svd_score
+	}
+	return(svd_score)
+}
 db_clinique <- as.data.table(
 		read.table("data/db_clinique.txt",
 		header = TRUE)
@@ -28,8 +36,8 @@ db_diag$FIBROSE_POUR_DIABLO[db_diag$FIBROSE_POUR_DIABLO=="0/1"] <- 1
 db_diag$FIBROSE_POUR_DIABLO[db_diag$FIBROSE_POUR_DIABLO=="3"] <- 2
 
 # Using BM RELECTURE as Y variable
-db_diag <- db_diag[RELECTURE_BOM_cat %in% c("ET", "MFP", "preMF"),]
-Y <- as.factor(db_diag$RELECTURE_BOM_cat)
+db_diag <- db_diag[RELECTURE_BOM2 %in% c("TE", "MFP", "preMF"),]
+Y <- as.factor(db_diag$RELECTURE_BOM2)
 
 
 PATIENT_id <- db_diag$PATIENT[is.element(db_diag$PATIENT, db_prot$PATIENT)]
@@ -95,13 +103,15 @@ Var_G3 <- db_prot_scaled[, G3]
 
 db_prot_grouped <- data.frame(matrix(nrow = dim(db_prot_scaled)[1], ncol = 3))
 colnames(db_prot_grouped) <- c("Var_G1", "Var_G2", "Var_G3")
-svd_score1 <- svd(Var_G1)
-svd_score2 <- svd(Var_G2)
-svd_score3 <- svd(Var_G3)
-db_prot_grouped[,"Var_G1"] <- Var_G1 %*% svd_score1$v[,1]
-db_prot_grouped[,"Var_G2"] <- Var_G2 %*% svd_score2$v[,1]
-db_prot_grouped[,"Var_G3"] <- Var_G3 %*% svd_score3$v[,1]
-
+# svd_score1 <- svd(Var_G1)
+# svd_score2 <- svd(Var_G2)
+# svd_score3 <- svd(Var_G3)
+# db_prot_grouped[,"Var_G1"] <- Var_G1 %*% svd_score1$v[,1]
+# db_prot_grouped[,"Var_G2"] <- Var_G2 %*% svd_score2$v[,1]
+# db_prot_grouped[,"Var_G3"] <- Var_G3 %*% svd_score3$v[,1]
+db_prot_grouped[,"Var_G1"] <- svd_score(Var_G1)
+db_prot_grouped[,"Var_G2"] <- svd_score(Var_G2)
+db_prot_grouped[,"Var_G3"] <- svd_score(Var_G3)
 X <- list(clin = db_clin_sel,
 	muta = db_muta_sel,
 	prot = db_prot_grouped)
@@ -116,7 +126,7 @@ rownames(db_diag) <- db_diag$PATIENT
 
 
 # Using BM RELECTURE as Y variable
-Y <- as.factor(db_diag$RELECTURE_BOM_cat)
+Y <- as.factor(db_diag$RELECTURE_BOM2)
 
 set.seed(113) # for reproducibility
 test.keepX <- list(clin = seq(1, dim(X[[1]])[2], 1),
@@ -302,7 +312,7 @@ pdf(file = paste0("graphs/BOM/DIABLO_BOM_design1/heatmap_comp2.pdf"))
 dev.off()
 pdf(file = paste0("graphs/BOM/DIABLO_BOM_design1/diablo_auc_muta.pdf"))
 auc.diablo_bs <- auroc(diablo_bs, roc.block = "muta", roc.comp = ncomp_keep,
-                   print = FALSE)
+                   print = FALSE, legend.title = "none")
 dev.off()
 pdf(file = paste0("graphs/BOM/DIABLO_BOM_design1/diablo_auc_prot.pdf"))
 auc.diablo_bs <- auroc(diablo_bs, roc.block = "prot", roc.comp = ncomp_keep,
